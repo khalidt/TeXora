@@ -75,31 +75,47 @@ pub struct TextLine {
     pub text: String,
 }
 
+type TextPiece = ([f32; 4], String);
+
 /// Groups a page's text pieces into lines: pieces side by side at the same height (a bold word, a
 /// formula) are one line, and pieces far apart across the page are not. With `halves` (slide and
 /// notes side by side on one page) the two halves are never joined. Upright text only, so a date
 /// printed sideways is not a line. `pieces` are rects as fractions of the page, from the top left,
 /// with their text.
-pub fn group_lines(mut pieces: Vec<([f32; 4], String)>, halves: bool) -> Vec<TextLine> {
+pub fn group_lines(mut pieces: Vec<TextPiece>, halves: bool) -> Vec<TextLine> {
     pieces.retain(|(r, t)| !t.trim().is_empty() && r[2] > r[0] && r[3] > r[1]);
     pieces.sort_by(|a, b| (a.0[1] + a.0[3]).total_cmp(&(b.0[1] + b.0[3])).then(a.0[0].total_cmp(&b.0[0])));
     let side = |r: &[f32; 4]| halves && (r[0] + r[2]) / 2.0 >= 0.5;
-    let mut lines: Vec<TextLine> = vec![];
+    let mut rows: Vec<([f32; 2], Vec<TextPiece>)> = vec![];
     for (r, t) in pieces {
         let h = r[3] - r[1];
-        let joined = lines.iter_mut().rev().take(8).find(|l| {
-            let lh = l.rect[3] - l.rect[1];
-            let overlap = r[3].min(l.rect[3]) - r[1].max(l.rect[1]);
-            let gap = (r[0] - l.rect[2]).max(l.rect[0] - r[2]);
-            overlap > 0.5 * h.min(lh) && gap < 0.06 && side(&l.rect) == side(&r)
+        let joined = rows.iter_mut().rev().take(8).find(|([top, bottom], parts)| {
+            let overlap = r[3].min(*bottom) - r[1].max(*top);
+            overlap > 0.5 * h.min(*bottom - *top) && side(&parts[0].0) == side(&r)
         });
         match joined {
-            Some(l) => {
-                // A piece left of the line (sorted after it by a hair) goes in front.
-                l.text = if r[0] < l.rect[0] { format!("{} {}", t.trim(), l.text) } else { format!("{} {}", l.text, t.trim()) };
-                l.rect = [l.rect[0].min(r[0]), l.rect[1].min(r[1]), l.rect[2].max(r[2]), l.rect[3].max(r[3])];
+            Some(([top, bottom], parts)) => {
+                *top = top.min(r[1]);
+                *bottom = bottom.max(r[3]);
+                parts.push((r, t));
             }
-            None => lines.push(TextLine { rect: r, text: t.trim().to_string() }),
+            None => rows.push(([r[1], r[3]], vec![(r, t)])),
+        }
+    }
+    let mut lines: Vec<TextLine> = vec![];
+    for (_, mut parts) in rows {
+        // Font metrics can put a middle fragment below its neighbours. Find gaps after sorting horizontally.
+        parts.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        let first = lines.len();
+        for (r, t) in parts {
+            if lines.len() > first && r[0] - lines.last().unwrap().rect[2] < 0.06 {
+                let line = lines.last_mut().unwrap();
+                line.text.push(' ');
+                line.text.push_str(t.trim());
+                line.rect = [line.rect[0], line.rect[1].min(r[1]), line.rect[2].max(r[2]), line.rect[3].max(r[3])];
+            } else {
+                lines.push(TextLine { rect: r, text: t.trim().to_string() });
+            }
         }
     }
     // Sideways text (narrow and tall) is no line to read along.
@@ -398,6 +414,45 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn text_pieces(text: &PdfPageText<'_>, w: f32, h: f32) -> Vec<TextPiece> {
+    text.segments().iter().map(|s| {
+        let r = s.bounds();
+        ([r.left().value / w, 1.0 - r.top().value / h, r.right().value / w, 1.0 - r.bottom().value / h], s.text())
+    }).collect()
+}
+
+/// PDFium extracts text outside a form's clip. For side-by-side notes, omit forms whose clip
+/// confines them to the opposite half but whose bounds spill across the middle.
+fn text_half_without_clipped_forms(
+    doc: &PdfDocument, page: &PdfPage<'_>, index: PdfPageIndex, w: f32, h: f32, right: bool,
+) -> Option<Vec<TextPiece>> {
+    let mid = w / 2.0;
+    let objects = page.objects();
+    let clipped: Vec<_> = objects.iter().enumerate().filter_map(|(i, object)| {
+        object.as_x_object_form_object()?;
+        let bounds = object.bounds().ok()?;
+        let crosses = if right { bounds.right().value > mid } else { bounds.left().value < mid };
+        let clip = object.get_clip_path()?;
+        let outside = clip.iter().any(|path| !path.is_empty() && path.iter().all(|s| {
+            if right { s.x().value <= mid } else { s.x().value >= mid }
+        }));
+        (crosses && outside).then_some(i)
+    }).collect();
+    if clipped.is_empty() {
+        return None;
+    }
+
+    // Use a separate page handle, so this changes only extraction and cannot affect rendering.
+    let extraction_page = doc.pages().get(index).ok()?;
+    let objects = extraction_page.objects();
+    for i in clipped {
+        objects.get(i as _).ok()?.set_inactive().ok()?;
+    }
+    let text = extraction_page.text().ok()?;
+    Some(text_pieces(&text, w, h).into_iter()
+        .filter(|(r, _)| ((r[0] + r[2]) / 2.0 >= 0.5) == right).collect())
+}
+
 fn inspect(doc: &PdfDocument, path: &Path) -> DocInfo {
     let mut info = DocInfo { path: path.to_path_buf(), ..Default::default() };
     info.title = doc
@@ -408,7 +463,7 @@ fn inspect(doc: &PdfDocument, path: &Path) -> DocInfo {
         .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     let mut media_at: Vec<(usize, [f32; 4], [f32; 4])> = vec![];
     let mut index: Option<crate::video_prep::Index> = None;
-    for page in doc.pages().iter() {
+    for (page_index, page) in doc.pages().iter().enumerate() {
         let (w, h) = (page.width().value, page.height().value);
         let mut p = PageInfo { width: w, height: h, label: page.label().map(str::to_string), ..Default::default() };
         if let Ok(text) = page.text() {
@@ -417,14 +472,15 @@ fn inspect(doc: &PdfDocument, path: &Path) -> DocInfo {
                 p.text_left = text.inside_rect(PdfRect::new_from_values(0.0, 0.0, h, w / 2.0));
                 p.text_right = text.inside_rect(PdfRect::new_from_values(0.0, w / 2.0, h, w));
             }
-            let pieces = text
-                .segments()
-                .iter()
-                .map(|s| {
-                    let r = s.bounds();
-                    ([r.left().value / w, 1.0 - r.top().value / h, r.right().value / w, 1.0 - r.bottom().value / h], s.text())
-                })
-                .collect();
+            let mut pieces = text_pieces(&text, w, h);
+            if w / h > 2.2 {
+                for right in [false, true] {
+                    if let Some(clean) = text_half_without_clipped_forms(doc, &page, page_index as PdfPageIndex, w, h, right) {
+                        pieces.retain(|(r, _)| ((r[0] + r[2]) / 2.0 >= 0.5) != right);
+                        pieces.extend(clean);
+                    }
+                }
+            }
             p.lines = group_lines(pieces, w / h > 2.2);
         }
         for link in page.links().iter() {
@@ -749,9 +805,10 @@ mod tests {
                 p(0.70, 0.50, 0.90, 0.53, "far away"),
                 p(0.02, 0.10, 0.04, 0.40, "2026-11-18"),
                 p(0.50, 0.60, 0.60, 0.63, "   "),
-                // A bold start a hair lower than the rest of its line still comes first.
-                p(0.25, 0.700, 0.90, 0.730, "for being here."),
-                p(0.08, 0.701, 0.22, 0.731, "Thanks"),
+                // A line's tallest or lowest fragment may occur anywhere in its reading order.
+                p(0.48, 0.699, 0.57, 0.729, "here."),
+                p(0.25, 0.702, 0.46, 0.732, "for being"),
+                p(0.08, 0.700, 0.22, 0.730, "Thanks"),
             ],
             false,
         );
