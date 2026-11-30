@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.3
+
+### Fixed
+
+- **Notes read from a PDF keep their word order.** When a word in a line of notes had a different font or size (bold, larger, or Chinese next to English), the teleprompter and reading guide could move it to the end of the line or drop it. Each line is now put together from left to right.
+- **Side-by-side Beamer notes pages no longer pick up hidden chart labels** from a picture clipped to the slide half.
+
 ## 1.8.2
 
 ### New
