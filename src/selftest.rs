@@ -1,7 +1,7 @@
 //! `--self-test`: proves a packaged copy really works, with no screen needed, so the same
 //! check runs on every system, including build servers.
 use crate::pdf::{self, Cmd, LinkTarget, Region, RenderReq, Reply};
-use crate::{app, deck, latex, notes, settings, update};
+use crate::{ai, app, deck, latex, notes, settings, update};
 use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -116,6 +116,8 @@ pub fn run(out: Option<PathBuf>) -> bool {
     // What this computer offers; useful to know, but not needed for TeXora itself to work.
     let tex = ["pdflatex", "xelatex", "lualatex", "synctex"].iter().filter(|t| latex::find_tool(t).is_some()).count();
     r.note(format!("LaTeX tools found here: {tex} of 4"));
+    let agents = ai::detect_agents().iter().filter(|a| a.path.is_some()).count();
+    r.note(format!("AI agents found here: {agents}"));
 
     r.lines.push(if r.failed == 0 { "RESULT PASS".to_string() } else { format!("RESULT FAIL ({} failed)", r.failed) });
     let text = r.lines.join("\n") + "\n";

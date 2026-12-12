@@ -69,10 +69,11 @@ pub fn shell_alias(path: &str) -> String {
 }
 
 pub fn cli_help(os: Os, path: &str) -> CliHelp {
-    const EXAMPLES: [(&str, &str); 4] = [
+    const EXAMPLES: [(&str, &str); 5] = [
         ("--help", "every option"),
         ("--version", "which version this is"),
         ("--self-test", "check this copy works"),
+        ("--ai-test", "check the AI connection"),
         ("talk.pdf", "open a presentation"),
     ];
     match os {

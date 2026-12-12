@@ -25,6 +25,7 @@ pub enum Action {
     SwapNotes,
     Outline,
     Search,
+    Assistant,
     Analytics,
     Settings,
     Pointer,
@@ -83,6 +84,7 @@ impl Action {
             Action::SwapNotes => "Large slide view",
             Action::Outline => "Contents and bookmarks",
             Action::Search => "Search",
+            Action::Assistant => "AI assistant",
             Action::Analytics => "Analytics",
             Action::Settings => "Settings",
             Action::Pointer => "Pointer",
@@ -198,6 +200,7 @@ pub fn default_keys() -> Vec<(Action, Vec<KeyBind>)> {
         (SwapNotes, vec![k("N")]),
         (Outline, vec![k("T")]),
         (Search, vec![KeyBind::cmd("F")]),
+        (Assistant, vec![k("A")]),
         (Analytics, vec![k("Y")]),
         (Settings, vec![KeyBind::cmd("Comma")]),
         (Pointer, vec![k("V")]),
@@ -307,11 +310,25 @@ pub struct Layout {
 #[serde(default)]
 pub struct Settings {
     pub keys: Vec<(Action, Vec<KeyBind>)>,
+    pub api_key: String,
+    pub ai_model: String,
+    pub ai_send_image: bool,
+    /// The assistant may propose new notes for a slide, as a card the speaker applies or not.
+    pub ai_edit_notes: bool,
+    /// The assistant may propose changes to a slide's LaTeX, as a card the speaker applies or not.
+    pub ai_edit_slides: bool,
+    /// Keep the assistant's chats, per presentation, in TeXora's data folder.
+    pub ai_keep_chats: bool,
+    /// Which of the assistant's defaults the settings already follow (1: slide changes proposed as
+    /// cards, like notes, on at first).
+    pub ai_rules_rev: u32,
     pub engine: Engine,
     pub auto_compile: bool,
     pub recent: Vec<PathBuf>,
     pub ink_color: [u8; 3],
     pub laser_color: [u8; 3],
+    /// "api" for a Claude API key, or the id of a local agent.
+    pub ai_provider: String,
     /// Multiplies the size of the whole interface.
     pub ui_scale: f32,
     pub notes_size: f32,
@@ -348,6 +365,17 @@ pub struct Settings {
     pub audience_hires: bool,
     /// Look for a newer version when TeXora starts.
     pub check_updates: bool,
+    /// The model Claude Code uses: "", "opus", "sonnet" or "haiku".
+    pub agent_model: String,
+    /// The Ollama model chosen, by name.
+    pub ollama_model: String,
+    /// OpenAI (GPT) and Gemini API keys and models. An empty model means a sensible first choice.
+    pub openai_key: String,
+    pub openai_model: String,
+    pub google_key: String,
+    pub google_model: String,
+    /// Gemini CLI's model: "", "pro", "flash" or "flash-lite".
+    pub gemini_cli_model: String,
     /// A newer version the speaker chose to skip: its update notice is not shown again.
     pub skipped_update: String,
     /// The template chosen last for a new presentation.
@@ -359,11 +387,19 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             keys: default_keys(),
+            api_key: String::new(),
+            ai_model: crate::ai::DEFAULT_MODEL.to_string(),
+            ai_send_image: true,
+            ai_edit_notes: true,
+            ai_edit_slides: true,
+            ai_keep_chats: true,
+            ai_rules_rev: 0,
             engine: Engine::Auto,
             auto_compile: true,
             recent: vec![],
             ink_color: [214, 40, 40],
             laser_color: [235, 30, 30],
+            ai_provider: "api".to_string(),
             ui_scale: 1.0,
             notes_size: 26.0,
             prompter_speed: 4.0,
@@ -383,6 +419,13 @@ impl Default for Settings {
             audience_fit: AudienceFit::Fit,
             audience_hires: true,
             check_updates: true,
+            agent_model: String::new(),
+            ollama_model: String::new(),
+            openai_key: String::new(),
+            openai_model: String::new(),
+            google_key: String::new(),
+            google_model: String::new(),
+            gemini_cli_model: String::new(),
             skipped_update: String::new(),
             last_template: String::new(),
             layout: Layout::default(),
@@ -414,6 +457,12 @@ impl Settings {
         let mut s: Settings = parsed.and_then(Result::ok).unwrap_or_default();
         // Actions added by later versions get their default keys.
         add_new_actions(&mut s.keys);
+        // Slide changes became cards to approve, like notes, and are on at first. Settings saved before
+        // that had them off without anyone choosing it, so they come on once.
+        if s.ai_rules_rev < 1 {
+            s.ai_edit_slides = true;
+            s.ai_rules_rev = 1;
+        }
         s
     }
     pub fn save(&self) -> Result<(), String> {
@@ -423,7 +472,7 @@ impl Settings {
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&p, text).map_err(|e| e.to_string())?;
-        // Only this user may read it.
+        // The file can hold an API key, so only this user may read it.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -444,7 +493,7 @@ mod tests {
     #[test]
     fn default_keys_do_not_clash_and_all_exist() {
         let d = default_keys();
-        assert_eq!(d.len(), 53);
+        assert_eq!(d.len(), 54);
         let mut seen = std::collections::HashSet::new();
         for (a, ks) in &d {
             assert!(!ks.is_empty(), "{a:?}");

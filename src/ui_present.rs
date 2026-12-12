@@ -93,6 +93,27 @@ fn pan_zoom(ui: &Ui, resp: &Response, r: Rect, zoom: &mut Option<[f32; 4]>, chan
 }
 
 /// A stable widget id from a name.
+/// A round colour swatch; a click opens a colour picker below it.
+fn round_swatch(ui: &mut Ui, rgb: &mut [u8; 3], d: f32) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(d, d), Sense::click());
+    let mut col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+    let hot = resp.hovered();
+    let r = d / 2.0 - 1.0;
+    ui.painter().circle_filled(rect.center(), r, col);
+    ui.painter().circle_stroke(rect.center(), r, Stroke::new(if hot { 2.0 } else { 1.0 }, Color32::from_gray(if hot { 110 } else { 175 })));
+    let mut changed = false;
+    Popup::from_toggle_button_response(&resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
+            *rgb = [col.r(), col.g(), col.b()];
+            changed = true;
+        }
+    });
+    if changed {
+        resp.mark_changed();
+    }
+    resp
+}
+
 pub fn sid(name: &str) -> Id {
     Id::NULL.with(name)
 }
@@ -1017,8 +1038,10 @@ impl App {
     }
 
     /// Typing changes only the draft; the tick in the toolbar (or Cmd/Ctrl+Enter) saves it, the cross
-    /// or Esc drops it.
+    /// or Esc drops it. A click outside the editor, in the main view, finishes too, asking first when
+    /// the note changed.
     fn note_editor(&mut self, ui: &mut Ui, rect: Rect, s: f32) {
+        let outer = rect;
         let size = (self.st.notes_size * s).clamp(14.0, 40.0);
         let shown = self.frame();
         let focus = std::mem::take(&mut self.note_focus);
@@ -1082,6 +1105,74 @@ impl App {
         });
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
             self.save_note_draft();
+            return;
+        }
+        // Only presses on the main view itself count: not on the toolbar, a sidebar or a popup.
+        if !self.note_confirm {
+            let (area, layer) = (ui.clip_rect(), ui.layer_id());
+            let ctx = ui.ctx().clone();
+            let outside = ui
+                .input(|i| if i.pointer.primary_pressed() { i.pointer.press_origin() } else { None })
+                .filter(|p| area.contains(*p) && !outer.contains(*p) && ctx.layer_id_at(*p) == Some(layer));
+            if outside.is_some() {
+                if self.note_draft_changed() {
+                    self.note_confirm = true;
+                } else {
+                    self.note_draft = None;
+                    self.note_orig = None;
+                }
+            }
+        }
+        self.note_confirm_box(ui.ctx());
+    }
+
+    /// Asks whether to keep a changed note, after a click outside its editor.
+    fn note_confirm_box(&mut self, ctx: &Context) {
+        if !self.note_confirm {
+            return;
+        }
+        let Some((slide, _)) = self.note_draft.clone() else {
+            self.note_confirm = false;
+            return;
+        };
+        let mut choice = 0;
+        let resp = Modal::new(sid("note-confirm")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(format!("Save the notes for slide {}?", slide + 1)).size(17.0).family(FontFamily::Name("medium".into())).color(INK));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("You changed them. They are saved {}.", self.notes_home())).size(13.0).color(MUTED));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(Button::new(RichText::new("Save").color(Color32::WHITE)).fill(LEAF)).clicked() {
+                    choice = 1;
+                }
+                if ui.button("Don't save").clicked() {
+                    choice = 2;
+                }
+                if ui.button("Keep editing").clicked() {
+                    choice = 3;
+                }
+            });
+        });
+        if resp.should_close() && choice == 0 {
+            choice = 3;
+        }
+        match choice {
+            1 => {
+                self.note_confirm = false;
+                self.save_note_draft();
+                self.note_orig = None;
+            }
+            2 => {
+                self.note_confirm = false;
+                self.note_draft = None;
+                self.note_orig = None;
+            }
+            3 => {
+                self.note_confirm = false;
+                self.note_focus = true;
+            }
+            _ => {}
         }
     }
 
@@ -1132,7 +1223,13 @@ impl App {
                 let uv = uv_rect(self.notes_zoom);
                 self.paint_page(ui, r, p, reg, uv);
                 let resp = ui.interact(r, sid("notes-page"), Sense::click_and_drag());
+                // A double click resets a zoomed page; on a page at its normal size it edits the notes.
+                let zoomed = self.notes_zoom.is_some();
                 pan_zoom(ui, &resp, r, &mut self.notes_zoom, &mut self.zoom_changed);
+                if resp.double_clicked() && !zoomed {
+                    self.begin_note_edit();
+                    return;
+                }
                 // The guide marks a line of the note on the page itself.
                 let on_page = self.doc.as_ref().and_then(|d| d.pages.get(p)).map(|pg| crate::pdf::lines_in(&pg.lines, reg)).unwrap_or_default();
                 let lines = crate::pdf::note_body_lines(on_page, text.as_deref());
@@ -1178,7 +1275,9 @@ impl App {
                     }
                 });
                 self.note_lines_shown = out.inner;
-                if write {
+                // A double click on the notes edits them, as the Edit notes button does.
+                let double = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary));
+                if write || double {
                     self.begin_note_edit();
                 }
                 // Text resizes instead of zooming: the wheel scrolls long notes, and otherwise
@@ -1295,6 +1394,12 @@ impl App {
                 let top = ui.min_rect().top();
                 ui.add_space(lead);
                 for (f, (title, text)) in texts.iter().enumerate() {
+                    // A thin line between one slide's notes and the next, in the gap above the heading.
+                    if f > 0 {
+                        let y = ui.cursor().top() - size * 0.4;
+                        let w = ui.max_rect().x_range();
+                        ui.painter().hline(w, y, Stroke::new((1.5 * k).max(1.0), soft.gamma_multiply(0.45)));
+                    }
                     // A slide without a title of its own is called "Slide N" once.
                     let name = title.trim();
                     let plain = format!("Slide {}", f + 1);
@@ -1460,13 +1565,13 @@ impl App {
         }
         row.label(RichText::new("Background").size(small).color(MUTED));
         let mut b = self.st.prompter_bg;
-        if egui::color_picker::color_edit_button_srgb(&mut row, &mut b).on_hover_text("The teleprompter's background colour").changed() {
+        if round_swatch(&mut row, &mut b, (20.0 * k).max(16.0)).on_hover_text("The teleprompter's background colour").changed() {
             self.st.prompter_bg = b;
             self.save_layout();
         }
         row.label(RichText::new("Text").size(small).color(MUTED));
         let mut f = self.st.prompter_fg;
-        if egui::color_picker::color_edit_button_srgb(&mut row, &mut f).on_hover_text("The teleprompter's text colour").changed() {
+        if round_swatch(&mut row, &mut f, (20.0 * k).max(16.0)).on_hover_text("The teleprompter's text colour").changed() {
             self.st.prompter_fg = f;
             self.save_layout();
         }
@@ -2042,7 +2147,8 @@ pub fn wall_clock() -> String {
     format!("{:02}:{:02}:{:02}", (local / 3600).rem_euclid(24), (local / 60).rem_euclid(60), local.rem_euclid(60))
 }
 
-fn utc_offset() -> i64 {
+/// This computer's time zone, as seconds ahead of UTC.
+pub fn utc_offset() -> i64 {
     use std::sync::OnceLock;
     static OFFSET: OnceLock<i64> = OnceLock::new();
     *OFFSET.get_or_init(|| {
@@ -2072,7 +2178,7 @@ fn utc_offset() -> i64 {
     })
 }
 
-/// Small Markdown renderer for notes. Every line is laid out here at the
+/// Small Markdown renderer for notes and assistant replies. Every line is laid out here at the
 /// width available, so text wraps inside its panel and can never push the panel wider.
 pub fn markdown(ui: &mut Ui, src: &str, size: f32) {
     markdown_rows(ui, src, size);
@@ -2305,7 +2411,7 @@ mod tests {
         assert!(current_row(650.0, h, a, chrome, gap) > 0.5, "a wide column gives the current slide more than half");
     }
 
-    /// Long notes wrap at the panel's width and never push it wider.
+    /// Long notes and AI answers wrap at the panel's width and never push it wider.
     #[test]
     fn automatic_fit_gives_a_slide_the_full_height() {
         let share = auto_col(1400.0, 750.0, 4.0 / 3.0, 20.0);

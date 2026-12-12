@@ -3,6 +3,9 @@
 // No black console window behind the app on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod ai;
+mod ai_chat;
+mod brains;
 mod pdfcheck;
 mod ui_access;
 mod analytics;
@@ -60,6 +63,17 @@ impl eframe::App for Root {
                     .frame(egui::Frame::new().fill(app::SURFACE).inner_margin(egui::Margin::symmetric(10, 0)))
                     .show(ui, |ui| a.left_sidebar(ui));
             }
+            if !a.ai_open {
+                a.ai_panel_seen = None;
+            }
+            if a.ai_open {
+                egui::Panel::right("ai-sidebar")
+                    .resizable(true)
+                    .default_size(390.0)
+                    .size_range(300.0..=680.0)
+                    .frame(egui::Frame::new().fill(app::SURFACE).inner_margin(egui::Margin::symmetric(10, 0)))
+                    .show(ui, |ui| a.ai_sidebar(ui));
+            }
             egui::CentralPanel::default().frame(egui::Frame::new().fill(app::BG)).show(ui, |ui| match a.view {
                 app::View::Start => a.start_ui(ui),
                 app::View::Presenter => a.presenter_ui(ui),
@@ -109,6 +123,7 @@ Usage: TeXora [file.pdf | file.tex] [options]
   --version                show the version and exit
   --help, -h               show this list and exit
   --self-test[=file.png]   check this copy works, with no window, and exit (0 means it passed)
+  --ai-test                check the AI connection and exit
   --check-accessibility <file.tex> [--strict]
                            check the source for screen readers (alt text, transcripts, titles,
                            language...), one finding per line, and exit (1: something to fix, with --strict)
@@ -119,7 +134,7 @@ Usage: TeXora [file.pdf | file.tex] [options]
 
 For testing and screenshots:
   --screenshot <file.png>  draw about 120 frames, save a picture of the window and exit
-  --view <name>            start on: presenter, teleprompter, split, swap, overview, studio,
+  --view <name>            start on: presenter, teleprompter, split, swap, overview, studio, assistant,
                            analytics, settings, outline, search, accessibility,
                            audience, textnotes
   --goto <n>               start on page position n
@@ -133,6 +148,41 @@ For testing and screenshots:
 
 Full details: README.md, or ? > Documentation in the app.";
 
+/// --ai-test: lists the AI brains found here and asks the chosen one a short question.
+fn ai_test() -> i32 {
+    let st = settings::Settings::load();
+    for a in ai::detect_agents() {
+        match &a.path {
+            Some(p) => println!("Agent: {} found at {} {}", a.name, p.display(), a.version),
+            None => println!("Agent: {} not installed", a.name),
+        }
+    }
+    if st.ai_provider != "api" || std::env::var_os("TEXORA_TEST_AGENT").is_some() {
+        let agent = ai::detect_agents().into_iter().find(|a| a.id == "claude-code" && a.path.is_some());
+        match agent.and_then(|a| a.path) {
+            Some(p) => match ai::test_agent(&p, &ai::CLAUDE_CODE_ARGS) {
+                Ok(t) => println!("Agent connection works. Reply: {t}"),
+                Err(e) => {
+                    println!("Agent connection failed: {e}");
+                    return 1;
+                }
+            },
+            None => println!("No agent to test."),
+        }
+        return 0;
+    }
+    let cfg = ai::Config::new(&st.api_key, &st.ai_model);
+    println!("Model: {}\nKey: {}", cfg.model, if cfg.api_key.is_empty() { "none found" } else { "found" });
+    match ai::test_connection(&cfg) {
+        Ok(t) => println!("AI connection works. Reply: {t}"),
+        Err(e) => {
+            println!("AI connection failed: {e}");
+            return 1;
+        }
+    }
+    0
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut a = Args { file: None, screenshot: None, view: None, goto: None, demo: false, new_deck: None, template: None, script: vec![], window: None };
     let mut it = std::env::args().skip(1);
@@ -144,6 +194,9 @@ fn parse_args() -> Result<Args, String> {
         if x == "--check-accessibility" || x == "--build-accessible" {
             let rest: Vec<String> = it.by_ref().collect();
             std::process::exit(access::cli(x == "--build-accessible", &rest));
+        }
+        if x == "--ai-test" {
+            std::process::exit(ai_test());
         }
         if x == "--self-test" || x.starts_with("--self-test=") {
             let out = x.strip_prefix("--self-test=").map(PathBuf::from);

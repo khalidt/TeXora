@@ -55,6 +55,8 @@ tab_state! {
     notes_view: NotesView = NotesView::Auto,
     note_draft: Option<(usize, String)> = None,
     note_focus: bool = false,
+    note_orig: Option<String> = None,
+    note_confirm: bool = false,
     swap: bool = false,
     tool: Tool = Tool::Pointer,
     screen: Screen = Screen::Live,
@@ -97,6 +99,7 @@ tab_state! {
     search_q: String = String::new(),
     search_sent: String = String::new(),
     hits: Vec<SearchHit> = vec![],
+    ai: AiState = AiState::default(),
 }
 
 /// A different starting colour for each section; the Contents sidebar can change them.
@@ -174,9 +177,14 @@ impl App {
         }
     }
 
-    /// A presentation takes Home's place.
+    /// A presentation takes Home's place. The AI sidebar's connection test carries on in the presentation.
     pub fn close_home_tabs(&mut self) {
         let here = self.active_id();
+        for i in 0..self.tabs.len() {
+            if i != self.active && self.tabs[i].view == View::Start && self.ai.turns.is_empty() && !self.ai.busy {
+                self.ai = std::mem::take(&mut self.tabs[i].ai);
+            }
+        }
         self.tabs.retain(|t| t.id == here || t.view != View::Start);
         self.active = self.tab_index(here).unwrap_or(0);
     }

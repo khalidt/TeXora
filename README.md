@@ -6,7 +6,7 @@
 
 <p align="center">
   A presenter for <span> L<sup>A</sup>T<sub>E</sub>X </span> Beamer and PDF slides:<br>
-  private notes, a teleprompter, audience screen, live LaTeX editor, rehearsal analytics, animation and video.<br>
+  private notes, a teleprompter, audience screen, live LaTeX editor, rehearsal analytics, an AI assistant, animation and video.<br>
   macOS, Windows and Linux.
 </p>
 
@@ -19,6 +19,7 @@
   <a href="#writing-slides-in-latex">LaTeX</a> ·
   <a href="#animations-videos-and-pictures">Media</a> ·
   <a href="#accessibility">Accessibility</a> ·
+  <a href="#ai-assistant">AI assistant</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a>
 </p>
 
@@ -47,6 +48,7 @@ can be edited in the built-in LaTeX studio or in any other editor.
 | **Drawing and pointing** | Pen, highlighter, eraser, laser pointer and zoom to an area. Ink is kept per slide.                                                              |
 | **Navigation**           | Contents, bookmarks, question marks and full-text search in a sidebar. Tabs for several presentations.                                           |
 | **Rehearsal analytics**  | Time on each slide for every rehearsal, compared with the previous one.                                                                          |
+| **AI assistant**         | Explains slides, drafts notes, lists likely questions and finds weak spots, with Claude, GPT, Gemini or an offline model; plus an offline coach ([more](#ai-assistant)). |
 | **Tools**                | Required-package check, configurable shortcuts, a system check, a command-line interface and update notices.                                     |
 
 ## Download and install
@@ -197,7 +199,8 @@ Drag the dividers to resize panels; **View > Fit all panels automatically** rese
 
 Notes come from Beamer notes pages (`\setbeameroption{show notes on second screen=right}`), from
 `\note{...}` in the source, from a `.pdfpc` file, or from a Markdown notes file beside the
-presentation. **Edit notes** (**E**) edits them in place; **Cmd/Ctrl+Enter** saves and **Esc** cancels.
+presentation. **Edit notes** (**E**) edits them in place; **Cmd/Ctrl+Enter** saves and **Esc** cancels. Clicking
+outside the notes box finishes too, asking **Save**, **Don't save** or **Keep editing** if you changed them.
 
 **Reading guide**: **Down** marks the next line of the notes and **Up** the one before, so you can
 follow where you are while you talk. It works on Beamer notes pages too, where it skips the header
@@ -334,10 +337,12 @@ Click the slide number between **Previous** and **Next** to type a slide number.
 | <img src="screenshots/icons/contents.png" width="24" alt="Contents">   | Contents and bookmarks | Sidebar with sections, bookmarks and questions                            | T          |
 | <img src="screenshots/icons/search.png" width="24" alt="Search">       | Search                 | Finds text in slides and notes                                            | Cmd/Ctrl+F |
 | <img src="screenshots/icons/analytics.png" width="24" alt="Analytics"> | Analytics              | Time spent on each slide                                                  | Y          |
+| <img src="screenshots/icons/assistant.png" width="24" alt="AI assistant"> | AI assistant        | Coach, questions and drafts for this talk, in a sidebar on the right      | A          |
 | <img src="screenshots/icons/settings.png" width="24" alt="Settings">   | Settings               | Text size, LaTeX, packages, video, notes, updates and shortcuts           | Cmd/Ctrl+, |
 | <img src="screenshots/icons/help.png" width="24" alt="Help">           | Help                   | Documentation, system check, command-line tool, shortcuts, updates, About |            |
 
-These buttons open a sidebar on the left; the same button or the cross closes it.
+These buttons open a sidebar on the left, except the AI assistant, which opens on the right; the same
+button or the cross closes it.
 
 </details>
 
@@ -695,6 +700,77 @@ the accessible templates pass. [PAC](https://pac.pdf-accessibility.org) does not
 
 </details>
 
+## AI assistant
+
+<img src="screenshots/icons/assistant.png" width="22" alt="AI assistant"> (**A**, or **View > AI assistant**)
+opens a sidebar on the right that knows the open presentation: the text of every slide, the notes, and
+where you are (the slide on show, its overlay step, the view, the timer).
+
+- **Offline coach** checks timing against the talk's duration, slides without notes and crowded slides.
+  It needs no account and no internet. Click a tip to go to its slide.
+- **Quick buttons**: **Explain slide**, **Draft notes**, **Simplify**, **Likely questions**, **Weak spots**
+  and **Abstract**. In a `.tex` presentation that failed to compile, **Fix LaTeX error** asks for the fix.
+- **Ask about your talk…** takes any question. The line under the sidebar's title says which slide the
+  assistant sees, so *"shorten the notes here"* needs no slide number.
+
+**Changes you approve.** The assistant never changes a file by itself. Notes it writes come as a
+**Proposed notes** card holding only the notes, apart from the rest of the answer: **Replace notes**,
+**Add below**, **Edit first** (opens the note editor) or **Dismiss**. They are saved like notes you write:
+in a `.tex` presentation into the frame's `\note{}`, otherwise in the `.note.md` file. Slide changes
+work the same way: a request such as *"put the second point first"*, or **Improve slide**, gives a card
+showing the frame's lines removed and added; **Apply to slide** puts it into the `.tex` file and rebuilds
+the slides (Cmd/Ctrl+Z in the LaTeX studio takes it back), **Edit first** opens it in the LaTeX studio to
+adjust before saving, and **Dismiss** drops it. An answer without a card has
+**Copy** and **Edit into notes for slide N…**.
+
+**What the assistant may do**: propose notes (on at first), propose slide changes (on at first), keep
+chats (on at first), and **See what is sent**.
+
+In the question box, **Enter** sends and **Shift+Enter** starts a new line.
+
+**Chats.** Each presentation keeps its own chats, saved after every answer in TeXora's data folder
+(`assistant-chats`), never beside the presentation. Opening it again brings back the latest chat.
+**Chats** at the top lists them by date, to open or delete; **+** starts a new one.
+
+<details>
+<summary>What a question sends</summary>
+<br>
+
+1. **Instructions**: what the assistant is for, and how to propose notes and slide changes.
+2. **The talk**: its title, and the text and notes of every slide.
+3. **What is on screen**: the view, the current slide's number, title, step, section, text and notes
+   (and where they are kept), its LaTeX for a `.tex` presentation, the next slide, the audience screen
+   and the timer.
+4. **The conversation so far**, then your question.
+5. With the Claude API only, when allowed: a picture of the current slide.
+
+Nothing else from the computer is sent. **See what is sent**, under **What the assistant may do**, shows it exactly.
+
+</details>
+
+**AI brain** lists every AI TeXora can use, with **Test** to check it and **Use** to choose it. One is in
+use at a time.
+
+| AI brain   | Needs                                                   |
+| ---------- | ------------------------------------------------------- |
+| Claude Code | The `claude` program, signed in with a Claude account  |
+| Codex CLI  | The `codex` program, signed in with ChatGPT or an OpenAI key |
+| Gemini CLI | The `gemini` program, signed in with Google or a Gemini key |
+| Ollama     | Ollama and one model (`ollama pull llama3.2`); runs offline on this computer |
+| Claude API | An Anthropic API key (or `ANTHROPIC_API_KEY`)           |
+| OpenAI API | An OpenAI API key (or `OPENAI_API_KEY`)                 |
+| Gemini API | A Gemini API key (or `GEMINI_API_KEY`)                  |
+
+Programs on this computer are found by themselves (**Check again** looks once more); **How to get it**
+shows the download page and the install command. They run in an empty folder of TeXora's own. Codex runs
+read-only, and Claude Code with its tools turned off and without the MCP servers, skills and plugins you
+may use for other work, so they can only answer, and only about your talk. The Claude API can also be sent a picture of the current slide, to
+read equations and figures (**Include a picture of the current slide**).
+
+Slide text and notes leave this computer only when you ask something, and only to the AI in use; with
+Ollama they stay here. Keys are kept in TeXora's settings file, which only your user account can read.
+`TeXora --ai-test` checks the connection from a terminal.
+
 ## Keyboard shortcuts
 
 On macOS, **Cmd** is used; on Windows and Linux, **Ctrl**. All shortcuts can be changed in Settings.
@@ -726,6 +802,7 @@ In the LaTeX studio, single-key shortcuts are inactive while editing.
 | Toggle comment (studio)     | Cmd/Ctrl+/          | Comment / uncomment          | Cmd/Ctrl+] / Cmd/Ctrl+[  |
 | Open file                   | Cmd/Ctrl+O          | Home                         | Cmd/Ctrl+L               |
 | Close tab                   | Cmd/Ctrl+W          | Settings                     | Cmd/Ctrl+,               |
+| AI assistant                | A                   |                              |                          |
 
 </details>
 
@@ -734,6 +811,7 @@ In the LaTeX studio, single-key shortcuts are inactive while editing.
 ```sh
 TeXora talk.pdf          # open a presentation (PDF or .tex)
 TeXora --self-test       # check this copy; exit code 0 means it passed
+TeXora --ai-test         # check the AI connection
 TeXora --help            # all options
 ```
 
