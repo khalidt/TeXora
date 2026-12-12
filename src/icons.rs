@@ -55,6 +55,7 @@ pub enum Icon {
     Warn,
     Trash,
     Spark,
+    Ai,
     Note,
     Wrap,
     Refresh,
@@ -120,7 +121,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(15.5, 15.5), (20.5, 20.5)]);
         }
         Icon::Bookmark => line(&[(6.5, 3.5), (17.5, 3.5), (17.5, 20.5), (12.0, 16.0), (6.5, 20.5), (6.5, 3.5)]),
-        Icon::Spark => {
+        Icon::Ai | Icon::Spark => {
             let star = |cx: f32, cy: f32, big: f32| {
                 let k = big * 0.24;
                 let pts = [(0.0, -big), (k, -k), (big, 0.0), (k, k), (0.0, big), (-k, k), (-big, 0.0), (-k, -k)];

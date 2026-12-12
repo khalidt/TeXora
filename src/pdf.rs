@@ -257,6 +257,7 @@ pub enum Cmd {
     Render(RenderReq),
     Frame(FrameReq),
     Search { gen: u64, query: String },
+    Png { gen: u64, page: usize, region: Region, width: u32, tag: u64 },
 }
 
 pub enum Reply {
@@ -266,6 +267,7 @@ pub enum Reply {
     Search { gen: u64, query: String, hits: Vec<SearchHit> },
     Failed { gen: u64, msg: String },
     EngineMissing(String),
+    Png { tag: u64, png: Vec<u8> },
 }
 
 pub struct PdfEngine {
@@ -378,6 +380,15 @@ pub fn spawn(wake: impl Fn() + Send + 'static) -> PdfEngine {
                     if let Some(d) = docs.get(&gen) {
                         let hits = search(d, &query);
                         let _ = reply_tx.send(Reply::Search { gen, query, hits });
+                    }
+                }
+                Cmd::Png { gen, page, region, width, tag } => {
+                    if let Some(d) = docs.get(&gen) {
+                        if let Some(([w, h], rgba)) = render(d, page, region, width) {
+                            if let Some(png) = encode_png(w as u32, h as u32, &rgba) {
+                                let _ = reply_tx.send(Reply::Png { tag, png });
+                            }
+                        }
                     }
                 }
             }

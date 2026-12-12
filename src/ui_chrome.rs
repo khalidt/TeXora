@@ -18,7 +18,7 @@ pub fn apply_theme(ctx: &Context) {
     ] {
         fonts.font_data.insert(name.to_string(), std::sync::Arc::new(FontData::from_static(bytes)));
     }
-    // Inter here covers Latin text. Hack comes next so arrows and maths signs in notes
+    // Inter here covers Latin text. Hack comes next so arrows and maths signs in notes and AI
     // answers show as themselves, not as empty boxes.
     let mut fallback = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     fallback.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
@@ -144,6 +144,7 @@ impl App {
                     self.help_menu(ui);
                     let settings = self.left == Some(LeftTab::Settings);
                     self.act(ui, Icon::Gear, settings, Action::Settings);
+                    self.act(ui, Icon::Ai, self.ai_open, Action::Assistant);
                     ui.add_enabled_ui(has_doc, |ui| {
                         let on = self.left == Some(LeftTab::Accessibility);
                         if crate::icons::icon_button(ui, Icon::Access, on, "Accessibility checker: WCAG and PDF/UA").clicked() {
@@ -401,10 +402,15 @@ impl App {
     /// What this computer offers TeXora. Nothing listed is needed to start it.
     fn syscheck_window(&mut self, ctx: &Context) {
         use crate::syscheck::{checks, Facts, Status};
+        if self.ai.agents.is_none() && self.ai.agents_rx.is_none() {
+            self.detect_agents(ctx);
+        }
         let facts = Facts {
             os: crate::cli::Os::current(),
             pdf_engine_error: self.engine_error.clone(),
             tex_tools: ["pdflatex", "xelatex", "lualatex", "synctex"].iter().map(|t| (*t, crate::latex::find_tool(t).is_some())).collect(),
+            claude_code: self.ai.agents.as_ref().map(|a| a.iter().any(|x| x.can_chat && x.path.is_some())),
+            api_key: ["api", "openai", "google"].iter().any(|id| !self.brain_key(id).is_empty()),
         };
         let list = checks(&facts);
         let resp = Modal::new(sid("syscheck")).show(ctx, |ui| {
@@ -812,6 +818,7 @@ impl App {
             self.item(ui, "Contents and bookmarks", Action::Outline);
             self.item(ui, "Search", Action::Search);
             self.item(ui, "Analytics", Action::Analytics);
+            self.item(ui, "AI assistant", Action::Assistant);
             ui.separator();
             ui.menu_button("Speaker notes", |ui| {
                 ui.radio_value(&mut self.notes_view, NotesView::Auto, "Automatic");
@@ -881,6 +888,7 @@ impl App {
                 ui.close();
             }
             ui.separator();
+            self.item(ui, "AI assistant", Action::Assistant);
             self.item(ui, "Settings and shortcuts", Action::Settings);
         });
     }

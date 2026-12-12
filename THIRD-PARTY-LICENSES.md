@@ -18,7 +18,7 @@ ffmpeg and VLC have their own licences (LGPL/GPL), which apply to the copies you
 | Inter font (Rasmus Andersson) | SIL Open Font License 1.1 | https://rsms.me/inter/ |
 | Hack and Ubuntu Light fonts (inside egui) | MIT; Ubuntu Font Licence | https://github.com/emilk/egui |
 
-## Rust libraries built into the program (435)
+## Rust libraries built into the program (436)
 
 | Library | Version | Licence | Source |
 |---|---|---|---|
@@ -39,6 +39,7 @@ ffmpeg and VLC have their own licences (LGPL/GPL), which apply to the copies you
 | atomig-macro | 0.4.0 | MIT/Apache-2.0 | https://github.com/LukasKalbertodt/atomig/ |
 | avif-decode | 3.0.0 | BSD-3-Clause | https://github.com/kornelski/avif-decode |
 | avif-parse | 2.1.0 | MPL-2.0 | https://github.com/kornelski/avif-parse |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | bit-set | 0.10.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-set |
 | bit-vec | 0.9.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
@@ -71,7 +72,7 @@ ffmpeg and VLC have their own licences (LGPL/GPL), which apply to the copies you
 | console_error_panic_hook | 0.1.7 | Apache-2.0/MIT | https://github.com/rustwasm/console_error_panic_hook |
 | console_log | 1.1.0 | MIT/Apache-2.0 | https://github.com/iamcodemaker/console_log |
 | const-oid | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
-| cookie | 0.18.2 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs |
+| cookie | 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs |
 | cookie_store | 0.22.1 | MIT OR Apache-2.0 | https://github.com/pfernie/cookie_store |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |

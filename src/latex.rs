@@ -82,7 +82,7 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
         dirs.push(PathBuf::from(d));
     }
     if let Some(h) = dirs::home_dir() {
-        for d in [".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".cargo/bin"] {
+        for d in [".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".claude/local", ".cargo/bin"] {
             dirs.push(h.join(d));
         }
         dirs.push(h.join("bin"));

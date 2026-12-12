@@ -1,5 +1,7 @@
 //! Application state and everything that is not drawing: opening files, navigation, the timer,
 //! background compiles, ink, and the screenshot option.
+use crate::ai;
+use crate::brains;
 use crate::analytics::{InkKind, Session, Sidecar, Stroke};
 use crate::deck::{self, Deck};
 use crate::latex::{self, CompileResult, Problem};
@@ -7,6 +9,7 @@ use crate::notes::{self, Notes, TexFrame};
 use crate::pdf::{self, Cmd, DocInfo, LinkTarget, PdfEngine, Region, RenderReq, Reply, SearchHit};
 use crate::settings::{self, Action, KeyBind, Settings};
 use crate::tabs::Tab;
+use base64::Engine as _;
 use egui::{Color32, Context, TextureHandle, TextureOptions, ViewportCommand, ViewportId};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -116,6 +119,35 @@ pub struct Source {
     pub frame_envs: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct AiState {
+    pub turns: Vec<ai::Turn>,
+    /// Set when a message is sent, so the chat jumps to the newest message once.
+    pub scroll_to_end: bool,
+    pub input: String,
+    pub busy: bool,
+    pub status: String,
+    pub rx: Option<Receiver<ai::Event>>,
+    pub waiting_image: Option<(String, u64)>,
+    /// The brain being tested now, and each brain's last test result.
+    pub testing: Option<String>,
+    pub test_rx: Option<Receiver<(String, Result<String, String>, Option<Vec<String>>)>>,
+    pub tests: HashMap<String, Result<String, String>>,
+    /// The models each key brain offers, as its last test listed them.
+    pub remote_models: HashMap<String, Vec<String>>,
+    pub tips: Vec<ai::CoachTip>,
+    pub agents: Option<Vec<ai::AgentInfo>>,
+    pub agents_rx: Option<Receiver<Vec<ai::AgentInfo>>>,
+    /// The presentation whose chats are loaded, its chats, and the one on screen (None: not kept yet).
+    pub chats_for: Option<PathBuf>,
+    pub chats: crate::ai_chat::ChatFile,
+    pub chat_id: Option<u64>,
+    /// What the speaker did with each change card: (answer's turn, block) to what.
+    pub done: HashMap<(usize, usize), String>,
+    /// The window that shows exactly what is sent.
+    pub show_sent: bool,
+}
+
 /// Where one animation is: the frame on show, whether it plays, which way, and when the next frame is due.
 #[derive(Clone, Debug)]
 pub struct AnimPlay {
@@ -203,6 +235,10 @@ pub struct App {
     pub history: Vec<usize>,
     pub view: View,
     pub left: Option<LeftTab>,
+    pub ai_open: bool,
+    /// What the AI sidebar last knew about the connection: None while it is closed, so the
+    /// next opening starts with its sections folded.
+    pub ai_panel_seen: Option<u8>,
     pub focus_jump: bool,
     pub about_open: bool,
     /// The box that shows where this copy's command-line tool is.
@@ -239,6 +275,10 @@ pub struct App {
     /// Notes being edited: the slide they belong to and the text so far, not yet saved.
     pub note_draft: Option<(usize, String)>,
     pub note_focus: bool,
+    /// The notes the slide had when its note editor opened, to tell whether the draft changed.
+    pub note_orig: Option<String>,
+    /// Asking whether to save a changed note, after a click outside the note editor.
+    pub note_confirm: bool,
     pub status: String,
     pub status_seen: (String, Instant),
     pub engine_error: Option<String>,
@@ -363,6 +403,7 @@ pub struct App {
     pub hits: Vec<SearchHit>,
     pub jump_text: String,
     pub capture: Option<Action>,
+    pub ai: AiState,
 
     shot: Option<PathBuf>,
     shot_sent: bool,
@@ -373,6 +414,7 @@ pub struct App {
     script: std::collections::VecDeque<String>,
     script_wait: u32,
     script_until: Option<Instant>,
+    script_ask: Option<String>,
 }
 
 fn now_unix() -> u64 {
@@ -446,6 +488,8 @@ impl App {
             history: vec![],
             view: View::Start,
             left: None,
+            ai_open: false,
+            ai_panel_seen: None,
             focus_jump: false,
             about_open: false,
             cli_open: false,
@@ -469,6 +513,8 @@ impl App {
             duration_rect: egui::Rect::NOTHING,
             note_draft: None,
             note_focus: false,
+            note_orig: None,
+            note_confirm: false,
             status: String::new(),
             status_seen: (String::new(), Instant::now()),
             engine_error: None,
@@ -556,6 +602,7 @@ impl App {
             hits: vec![],
             jump_text: String::new(),
             capture: None,
+            ai: AiState::default(),
             shot: args.screenshot.clone(),
             shot_sent: false,
             shot_done: Arc::new(AtomicBool::new(false)),
@@ -565,11 +612,13 @@ impl App {
             script: args.script.iter().cloned().collect(),
             script_wait: 0,
             script_until: None,
+            script_ask: None,
         };
         app.check_updates_quietly(&ctx);
         // A file on the command line opens straight away; otherwise the start page greets you.
         let wants_deck = args.file.is_some() || args.view.is_some() || args.goto.is_some();
         match args.view.as_deref() {
+            Some("assistant") => app.ai_open = true,
             Some("analytics") => app.left = Some(LeftTab::Analytics),
             Some("accessibility") => app.left = Some(LeftTab::Accessibility),
             Some("settings") => app.left = Some(LeftTab::Settings),
@@ -735,6 +784,8 @@ impl App {
             self.elapsed = 0.0;
             self.timer_on = false;
             self.timer_touched = false;
+            let agents = self.ai.agents.take();
+            self.ai = AiState { agents, ..AiState::default() };
         }
         self.pdf_path = Some(doc.path.clone());
         if same {
@@ -889,8 +940,7 @@ impl App {
         }
         let f = self.frame();
         let text = self.note_for(f).unwrap_or_default();
-        self.note_draft = Some((f, text));
-        self.note_focus = true;
+        self.start_note_draft(f, text);
     }
 
     /// Saves the draft into `<presentation>.note.md` beside the presentation. Clearing all the text
@@ -1109,6 +1159,9 @@ impl App {
             self.go_home();
             self.status = msg;
         }
+        if let Some(q) = self.script_ask.take() {
+            self.ai_send(q, false, ctx);
+        }
         while let Ok(r) = self.engine.rx.try_recv() {
             match r {
                 Reply::Opened { gen, doc } => {
@@ -1141,6 +1194,14 @@ impl App {
                     }
                 }
                 Reply::Search { gen, query, hits } if gen == self.gen && query == self.search_sent => self.hits = hits,
+                Reply::Png { tag, png } => {
+                    if let Some((text, want)) = self.ai.waiting_image.take() {
+                        if want == tag {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+                            self.ai_start(text, Some(b64), ctx);
+                        }
+                    }
+                }
                 Reply::Failed { gen, msg } => {
                     let id = if gen == self.gen { Some(self.active_id()) } else { self.tab_of_gen(gen) };
                     let text = friendly_open_error(&msg);
@@ -1193,6 +1254,7 @@ impl App {
                 }
             }
         }
+        self.pump_ai(ctx);
 
         // Timer and analytics
         let now = Instant::now();
@@ -1848,7 +1910,7 @@ impl App {
     pub fn run(&mut self, a: Action, ctx: &Context) {
         use Action::*;
         // Home has no slides, so only the actions that make sense there run.
-        if self.view == View::Start && !matches!(a, Open | Settings | StartPage | CloseTab | Cancel) {
+        if self.view == View::Start && !matches!(a, Open | Settings | Assistant | StartPage | CloseTab | Cancel) {
             return;
         }
         match a {
@@ -1987,6 +2049,12 @@ impl App {
                 self.toggle_left(LeftTab::Search);
                 self.focus_search = true;
             }
+            Assistant => {
+                self.ai_open = !self.ai_open;
+                if self.ai_open && self.ai.tips.is_empty() {
+                    self.refresh_coach();
+                }
+            }
             Analytics => self.toggle_left(LeftTab::Analytics),
             Settings => self.toggle_left(LeftTab::Settings),
             Pointer => self.tool = crate::app::Tool::Pointer,
@@ -2032,6 +2100,8 @@ impl App {
             self.tool = Tool::Pointer;
         } else if self.left.is_some() {
             self.left = None;
+        } else if self.ai_open {
+            self.ai_open = false;
         } else if !matches!(self.view, View::Presenter | View::Start) {
             self.view = View::Presenter;
         } else if self.audience_full {
@@ -2105,7 +2175,7 @@ impl App {
         let _ = self.engine.tx.send(Cmd::Search { gen: self.gen, query: self.search_q.clone() });
     }
 
-    // ---------- notes ----------
+    // ---------- notes and AI ----------
 
     pub fn note_for(&self, frame: usize) -> Option<String> {
         // A note just written into the source wins, even when it is empty (a note taken away).
@@ -2117,6 +2187,415 @@ impl App {
             .filter(|n| !n.trim().is_empty())
             .cloned()
             .or_else(|| self.src.as_ref().filter(|_| self.source_lines_up()).and_then(|s| s.frames.get(frame)).map(|f| f.note.clone()).filter(|n| !n.is_empty()))
+    }
+
+    pub fn refresh_coach(&mut self) {
+        let words: Vec<usize> = self.deck.frames.iter().map(|f| f.words).collect();
+        let overlays: Vec<usize> = self.deck.frames.iter().map(|f| f.last - f.first).collect();
+        let note_words: Vec<usize> =
+            (0..self.deck.frames.len()).map(|i| self.note_word_count(i)).collect();
+        self.ai.tips = ai::offline_coach(&words, &overlays, &note_words, self.deck.talk_frames(), self.deck.frames.len(), self.side.target_minutes);
+    }
+
+    fn note_word_count(&self, frame: usize) -> usize {
+        if let Some(n) = self.note_for(frame) {
+            return n.split_whitespace().count();
+        }
+        let Some(doc) = &self.doc else { return 0 };
+        let Some(fr) = self.deck.frames.get(frame) else { return 0 };
+        let Some(sl) = self.deck.slides.get(fr.first) else { return 0 };
+        match sl.notes {
+            Some((p, Region::Right)) => doc.pages[p].text_right.split_whitespace().count().saturating_sub(12),
+            Some((p, Region::Left)) => doc.pages[p].text_left.split_whitespace().count().saturating_sub(12),
+            Some((p, Region::Full)) => doc.pages[p].text_full.split_whitespace().count().saturating_sub(12),
+            None => 0,
+        }
+    }
+
+    /// The text on one page of the deck, as the slide shows it.
+    fn page_text(&self, idx: usize) -> String {
+        let (Some(doc), Some(sl)) = (&self.doc, self.deck.slides.get(idx)) else { return String::new() };
+        let Some(p) = doc.pages.get(sl.page) else { return String::new() };
+        let text = match sl.region {
+            Region::Full => &p.text_full,
+            Region::Left => &p.text_left,
+            Region::Right => &p.text_right,
+        };
+        text.trim().to_string()
+    }
+
+    pub fn deck_text(&self) -> String {
+        if self.doc.is_none() {
+            return String::new();
+        }
+        let mut s = String::new();
+        for (i, f) in self.deck.frames.iter().enumerate() {
+            s += &format!("--- Slide {} ---\n{}\n", i + 1, self.page_text(f.last));
+            if let Some(n) = self.note_for(i) {
+                s += &format!("Speaker notes: {n}\n");
+            }
+        }
+        s
+    }
+
+    /// What the speaker has in front of them right now, so "this slide" needs no number.
+    pub fn screen_context(&self) -> String {
+        if self.doc.is_none() {
+            return "No presentation is open: the speaker is on TeXora's Home page.".to_string();
+        }
+        let view = match (self.view, self.swap) {
+            (View::Start, _) => "Home page",
+            (View::Presenter, false) => "Presenter view: notes, with the current and next slide",
+            (View::Presenter, true) => "Large slide view: the slide, with notes beside it",
+            (View::Split, _) => "Split view: slide and notes side by side",
+            (View::Teleprompter, _) => "Teleprompter: the talk's notes scrolling by themselves, with the current and next slide",
+            (View::Overview, _) => "Overview: a grid of all slides",
+            (View::Studio, _) => "LaTeX studio: source editor with the slide and its notes beside it",
+        };
+        let frame = self.frame();
+        let total = self.deck.frames.len();
+        let mut s = format!("View: {view}\n");
+        if let Some(f) = self.deck.frames.get(frame) {
+            let title = if f.title.trim().is_empty() { String::new() } else { format!(", titled \"{}\"", f.title.trim()) };
+            s += &format!("Current slide: {} of {total}{title}\n", frame + 1);
+            let steps = f.last - f.first + 1;
+            if steps > 1 {
+                s += &format!("Overlay step {} of {steps} is showing, so later points of this slide may not be visible yet.\n", self.cur - f.first + 1);
+            }
+            if let Some(sec) = self.deck.section_of(frame) {
+                s += &format!("Section: {}\n", sec.title);
+            }
+            if frame >= self.deck.talk_frames() {
+                s += "This is a backup slide, after the main talk.\n";
+            }
+        }
+        s += &format!("Text visible on the current slide:\n{}\n", self.page_text(self.cur));
+        match &self.note_draft {
+            Some((slide, draft)) => s += &format!("The speaker is editing the notes for slide {} right now. Draft so far:\n{}\n", slide + 1, draft.trim()),
+            None => match self.note_for(frame) {
+                Some(n) => s += &format!("Speaker notes for the current slide (kept {}):\n{}\n", self.notes_home(), n.trim()),
+                None => s += "The current slide has no speaker notes yet.\n",
+            },
+        }
+        if let Some(next) = self.deck.frames.get(frame + 1) {
+            s += &format!("Next slide: {} \"{}\"\n", frame + 2, next.title.trim());
+        }
+        if self.side.bookmarks.contains(&frame) {
+            s += "The speaker has bookmarked this slide.\n";
+        }
+        if self.side.questions.contains(&frame) {
+            s += "A question from the audience was marked on this slide.\n";
+        }
+        if let Some(f) = self.frozen {
+            let shown = self.deck.slides.get(f).map(|x| x.frame + 1).unwrap_or(0);
+            s += &format!("The audience screen is frozen on slide {shown}.\n");
+        }
+        match self.screen {
+            Screen::Black => s += "The audience screen is black.\n",
+            Screen::White => s += "The audience screen shows a whiteboard.\n",
+            Screen::Live => {}
+        }
+        if self.audience_open {
+            s += "The audience window is open.\n";
+        }
+        if self.elapsed > 0.0 || self.timer_on {
+            let target = self.side.target_minutes;
+            let of = if target > 0.0 { format!(" of a {target:.0}-minute talk") } else { String::new() };
+            s += &format!("Time elapsed: {}{of}{}\n", crate::analytics::fmt_time(self.elapsed as f32), if self.timer_on { "" } else { " (timer paused)" });
+        }
+        // The current slide's LaTeX, so a change to "this slide" can be proposed line for line.
+        if let Some((latex, a, b)) = self.frame_source(frame) {
+            let name = self.src.as_ref().and_then(|x| x.path.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let latex: String = latex.chars().take(12_000).collect();
+            s += &format!("LaTeX source of the current slide ({name}, lines {a} to {b}):\n<current_slide_latex>\n{latex}\n</current_slide_latex>\n");
+        }
+        if self.view == View::Studio {
+            if let Some(src) = &self.src {
+                let line = src.text.lines().nth(src.cursor_line.saturating_sub(1)).unwrap_or("").trim();
+                let name = src.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                s += &format!("Editor: {name}, cursor on line {}: {line}\n", src.cursor_line);
+            }
+        }
+        s
+    }
+
+    pub fn ai_ready(&self) -> bool {
+        self.brain_state(&self.st.ai_provider).is_ok()
+    }
+
+    /// Whether a brain can answer now, or why not.
+    pub fn brain_state(&self, id: &str) -> Result<(), String> {
+        match brains::brain(id).map(|b| b.kind) {
+            Some(brains::Kind::Key) => {
+                if self.brain_key(id).is_empty() {
+                    Err("Needs an API key".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+            Some(brains::Kind::Local) => {
+                let Some(agents) = &self.ai.agents else { return Err("Looking for it…".to_string()) };
+                match agents.iter().find(|a| a.id == id) {
+                    Some(a) if a.path.is_some() && a.can_chat => Ok(()),
+                    Some(a) if a.path.is_some() => Err(if a.note.is_empty() { "Installed, but not ready".to_string() } else { a.note.clone() }),
+                    _ => Err("Not installed".to_string()),
+                }
+            }
+            None => Err("Unknown brain".to_string()),
+        }
+    }
+
+    /// A brain can be chosen when it is ready and its last test, if there was one, worked.
+    pub fn brain_usable(&self, id: &str) -> bool {
+        self.brain_state(id).is_ok() && !matches!(self.ai.tests.get(id), Some(Err(_)))
+    }
+
+    /// The key a key brain uses: typed in, or set on the system.
+    pub fn brain_key(&self, id: &str) -> String {
+        let typed = match id {
+            "api" => &self.st.api_key,
+            "openai" => &self.st.openai_key,
+            "google" => &self.st.google_key,
+            _ => return String::new(),
+        };
+        brains::resolve_key(id, typed)
+    }
+
+    /// The model a brain will use. Empty means its own default.
+    pub fn brain_model(&self, id: &str) -> String {
+        match id {
+            "api" => self.st.ai_model.clone(),
+            "claude-code" => self.st.agent_model.clone(),
+            "gemini" => self.st.gemini_cli_model.clone(),
+            "ollama" => self.ollama_choice().unwrap_or_default(),
+            "openai" | "google" => {
+                let chosen = if id == "openai" { &self.st.openai_model } else { &self.st.google_model };
+                if !chosen.trim().is_empty() {
+                    chosen.trim().to_string()
+                } else {
+                    self.ai.remote_models.get(id).and_then(|m| brains::pick_default(id, m)).unwrap_or_default()
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// Chooses a model for a brain. Its old test result no longer applies.
+    pub fn set_brain_model(&mut self, id: &str, model: String) {
+        match id {
+            "api" => self.st.ai_model = model,
+            "claude-code" => self.st.agent_model = model,
+            "gemini" => self.st.gemini_cli_model = model,
+            "ollama" => self.st.ollama_model = model,
+            "openai" => self.st.openai_model = model,
+            "google" => self.st.google_model = model,
+            _ => return,
+        }
+        self.ai.tests.remove(id);
+        let _ = self.st.save();
+    }
+
+    /// The Ollama model to use: the one chosen if Ollama still has it, otherwise its first model.
+    pub fn ollama_choice(&self) -> Option<String> {
+        let o = self.ai.agents.as_ref()?.iter().find(|a| a.id == "ollama" && a.can_chat)?;
+        o.models.iter().find(|m| **m == self.st.ollama_model).or_else(|| o.models.first()).cloned()
+    }
+
+    /// The brain in use, in words.
+    pub fn brain_name(&self) -> String {
+        self.brain_label(&self.st.ai_provider)
+    }
+
+    /// A brain and its model in words, such as "Claude Code · Sonnet (faster)".
+    pub fn brain_label(&self, id: &str) -> String {
+        let name = brains::brain(id).map(|b| b.name).unwrap_or("AI");
+        let model = self.brain_model(id);
+        let named = |list: &[(&str, &str)]| list.iter().find(|m| m.0 == model).map(|m| m.1.to_string());
+        let shown = match id {
+            "api" => named(&ai::MODELS),
+            "claude-code" => named(&ai::AGENT_MODELS),
+            "gemini" => named(&brains::GEMINI_CLI_MODELS),
+            _ => None,
+        }
+        .unwrap_or(model);
+        if shown.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} · {shown}")
+        }
+    }
+
+    fn agent_path(&self, id: &str) -> Option<PathBuf> {
+        self.ai.agents.as_ref()?.iter().find(|a| a.id == id)?.path.clone()
+    }
+
+    pub fn detect_agents(&mut self, ctx: &Context) {
+        let (tx, rx) = channel();
+        self.ai.agents_rx = Some(rx);
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(ai::detect_agents());
+            wake.request_repaint();
+        });
+    }
+
+    /// Asks one brain one short question, so the person can see it works before using it.
+    pub fn test_provider(&mut self, id: &str, ctx: &Context) {
+        if self.ai.testing.is_some() || self.brain_state(id).is_err() {
+            return;
+        }
+        let id = id.to_string();
+        let (tx, rx) = channel();
+        self.ai.test_rx = Some(rx);
+        self.ai.testing = Some(id.clone());
+        self.ai.tests.remove(&id);
+        let _ = self.st.save();
+        let wake = ctx.clone();
+        let path = self.agent_path(&id);
+        let key = self.brain_key(&id);
+        let model = self.brain_model(&id);
+        let cfg = ai::Config::new(&self.st.api_key, &self.st.ai_model);
+        std::thread::spawn(move || {
+            let q = [ai::Turn { user: true, text: brains::TEST_QUESTION.to_string(), image_png_b64: None }];
+            let system = "You are checking that a connection works.";
+            let limit = std::time::Duration::from_secs(120);
+            let mut models = None;
+            let result = match (id.as_str(), &path) {
+                ("api", _) => ai::test_connection(&cfg),
+                ("openai" | "google", _) => match brains::list_models(&id, &key) {
+                    Ok(list) => {
+                        let chosen = if model.is_empty() { brains::pick_default(&id, &list).unwrap_or_default() } else { model.clone() };
+                        models = Some(list);
+                        brains::collect(|emit| brains::ask_key_brain(&id, &key, &chosen, system, &q, emit))
+                    }
+                    Err(e) => Err(e),
+                },
+                ("ollama", _) => brains::collect(|emit| ai::ask_ollama(&ai::ollama_url(), &model, system, &q, emit)),
+                ("codex", Some(p)) => brains::collect(|emit| brains::ask_codex(p, system, &q, limit, emit)),
+                (_, Some(p)) => {
+                    let args = if id == "gemini" { brains::gemini_cli_args(&model) } else { ai::claude_code_args(&model) };
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    brains::collect(|emit| ai::ask_agent(p, &args, &ai::agent_prompt(system, &q), limit, emit))
+                }
+                (_, None) => Err("Not installed.".to_string()),
+            };
+            let _ = tx.send((id, result, models));
+            wake.request_repaint();
+        });
+    }
+
+    pub fn ai_send(&mut self, text: String, with_image: bool, ctx: &Context) {
+        if text.trim().is_empty() || self.ai.busy {
+            return;
+        }
+        self.ai.busy = true;
+        self.ai.scroll_to_end = true;
+        self.ai.status = "Thinking…".to_string();
+        match self.deck.slides.get(self.cur) {
+            Some(sl) if with_image && self.st.ai_send_image && self.st.ai_provider == "api" => {
+                let tag = self.tick;
+                self.ai.waiting_image = Some((text, tag));
+                let _ = self.engine.tx.send(Cmd::Png { gen: self.gen, page: sl.page, region: sl.region, width: 1024, tag });
+            }
+            _ => self.ai_start(text, None, ctx),
+        }
+    }
+
+    fn ai_start(&mut self, text: String, image: Option<String>, ctx: &Context) {
+        self.ai.turns.push(ai::Turn { user: true, text, image_png_b64: image });
+        let system = self.ai_system();
+        let cfg = ai::Config::new(&self.st.api_key, &self.st.ai_model);
+        let turns = self.ai.turns.clone();
+        let (tx, rx) = channel();
+        self.ai.rx = Some(rx);
+        let wake = ctx.clone();
+        let provider = self.st.ai_provider.clone();
+        let agent = self.agent_path(&provider);
+        let model = self.brain_model(&provider);
+        let key = self.brain_key(&provider);
+        std::thread::spawn(move || {
+            let mut send = |e| {
+                let _ = tx.send(e);
+                wake.request_repaint();
+            };
+            let limit = std::time::Duration::from_secs(300);
+            match (provider.as_str(), agent) {
+                ("api", _) => ai::stream(&cfg, &system, &turns, 16000, &mut send),
+                ("openai" | "google", _) => brains::ask_key_brain(&provider, &key, &model, &system, &turns, &mut send),
+                ("ollama", _) if model.is_empty() => send(ai::Event::Error("Ollama has no model to use yet.".to_string())),
+                ("ollama", _) => ai::ask_ollama(&ai::ollama_url(), &model, &system, &turns, &mut send),
+                ("codex", Some(path)) => brains::ask_codex(&path, &system, &turns, limit, &mut send),
+                (id, Some(path)) => {
+                    let args = if id == "gemini" { brains::gemini_cli_args(&model) } else { ai::claude_code_args(&model) };
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    ai::ask_agent(&path, &args, &ai::agent_prompt(&system, &turns), limit, &mut send);
+                }
+                (_, None) => send(ai::Event::Error("That AI brain is not installed.".to_string())),
+            }
+        });
+    }
+
+    fn pump_ai(&mut self, _ctx: &Context) {
+        self.sync_chats();
+        let mut finished = false;
+        if let Some(rx) = &self.ai.rx {
+            while let Ok(e) = rx.try_recv() {
+                match e {
+                    ai::Event::Text(t) => {
+                        if self.ai.turns.last().map(|x| x.user).unwrap_or(true) {
+                            self.ai.turns.push(ai::Turn { user: false, text: String::new(), image_png_b64: None });
+                        }
+                        self.ai.turns.last_mut().unwrap().text.push_str(&t);
+                    }
+                    ai::Event::Done { stop_reason, input_tokens, output_tokens } => {
+                        finished = true;
+                        self.ai.status = if stop_reason == "refusal" {
+                            // The partial answer is not reliable, so it is not kept.
+                            if !self.ai.turns.last().map(|x| x.user).unwrap_or(true) {
+                                self.ai.turns.pop();
+                            }
+                            self.ai.turns.pop();
+                            "The assistant declined that request. Try rewording it.".to_string()
+                        } else if stop_reason == "max_tokens" {
+                            "The answer was cut off because it hit the length limit.".to_string()
+                        } else if input_tokens == 0 {
+                            String::new()
+                        } else {
+                            format!("{input_tokens} tokens in, {output_tokens} out")
+                        };
+                    }
+                    ai::Event::Error(m) => {
+                        finished = true;
+                        if !self.ai.turns.last().map(|x| x.user).unwrap_or(true) {
+                            self.ai.turns.pop();
+                        }
+                        self.ai.turns.pop();
+                        self.ai.status = m;
+                    }
+                }
+            }
+        }
+        if finished {
+            self.ai.busy = false;
+            self.ai.rx = None;
+            self.save_chat();
+        }
+        if let Some(rx) = &self.ai.agents_rx {
+            if let Ok(list) = rx.try_recv() {
+                self.ai.agents = Some(list);
+                self.ai.agents_rx = None;
+            }
+        }
+        if let Some(rx) = &self.ai.test_rx {
+            if let Ok((id, r, models)) = rx.try_recv() {
+                if let Some(m) = models {
+                    self.ai.remote_models.insert(id.clone(), m);
+                }
+                self.ai.tests.insert(id, r);
+                self.ai.test_rx = None;
+                self.ai.testing = None;
+            }
+        }
     }
 
     // ---------- screenshot option ----------
@@ -2224,6 +2703,9 @@ impl App {
                 }
             }
             "t" => raw.events.push(egui::Event::Text(arg.to_string())),
+            "a" => self.script_ask = Some(arg.to_string()),
+            // A reply as if the AI had sent it ("⏎" for a new line).
+            "r" => self.ai_fake_reply(arg),
             // Shift with a key (to select), and the clipboard: copy, cut, and paste of the given text.
             "S" => {
                 if let Some(key) = egui::Key::from_name(arg) {
@@ -2263,7 +2745,7 @@ impl App {
     pub fn script_report(&self) -> String {
         let ink: usize = self.side.ink.values().map(Vec::len).sum();
         format!(
-            "slide={} frame={} step={} tool={:?} screen={:?} frozen={:?} zoom={} ink={} laser={} timer={} audience={} swap={} history={} view={:?} questions={} slides={} tabs={:?} active={} bookmarks={:?} asked={:?} about={} update={:?} notice={:?} saved={:?} layout={:?} level={:.2} elapsed={:.1} target={} left={:?} missing={} warn={} status={:?} note={:?} cli={} copied={:?} syscheck={} packages={} recent={} toast={} skipped={:?} draft={:?} line={} log_open={} wrap={} follow={} anims={:?} videos={:?} clip={:?} avsync={:?} dirty={} notes_shown={:?} pending={} reading={:?}/{} prompter={} playing={} offset={:.0}/{:.0} speed={:.1}",
+            "slide={} frame={} step={} tool={:?} screen={:?} frozen={:?} zoom={} ink={} laser={} timer={} audience={} swap={} history={} view={:?} questions={} slides={} tabs={:?} active={} bookmarks={:?} asked={:?} about={} update={:?} notice={:?} saved={:?} layout={:?} level={:.2} elapsed={:.1} target={} left={:?} missing={} warn={} status={:?} note={:?} cli={} copied={:?} syscheck={} packages={} recent={} toast={} skipped={:?} draft={:?} line={} log_open={} wrap={} follow={} anims={:?} videos={:?} clip={:?} avsync={:?} dirty={} notes_shown={:?} pending={} reading={:?}/{} prompter={} playing={} offset={:.0}/{:.0} speed={:.1} ai={} agent_test={:?} reply={:?} turns={} ai_status={:?} input={:?} chats={} chat_turns={} done={:?} note_now={:?} edit={}/{}",
             self.cur + 1,
             self.frame() + 1,
             self.deck.slides.get(self.cur).map(|s| s.step + 1).unwrap_or(0),
@@ -2341,6 +2823,18 @@ impl App {
             self.prompter_offset,
             self.prompter_end,
             self.st.prompter_speed,
+            self.ai_open,
+            self.ai.tests,
+            self.ai.turns.iter().rev().find(|t| !t.user).map(|t| t.text.chars().take(400).collect::<String>()).unwrap_or_default(),
+            self.ai.turns.len(),
+            self.ai.status,
+            self.ai.input,
+            self.ai.chats.chats.len(),
+            self.ai.turns.len(),
+            { let mut d: Vec<_> = self.ai.done.iter().map(|(k, v)| (k.0, k.1, v.clone())).collect(); d.sort(); d },
+            self.note_for(self.frame()),
+            self.st.ai_edit_notes,
+            self.st.ai_edit_slides,
         )
     }
 

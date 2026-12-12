@@ -33,6 +33,9 @@ pub struct Facts {
     pub pdf_engine_error: Option<String>,
     /// LaTeX programs that were found, by name.
     pub tex_tools: Vec<(&'static str, bool)>,
+    /// None while still looking for agents.
+    pub claude_code: Option<bool>,
+    pub api_key: bool,
 }
 
 /// The PDF engine's file name on each system.
@@ -86,6 +89,19 @@ pub fn checks(f: &Facts) -> Vec<Check> {
         used_for: "Compiling .tex files in the LaTeX studio. PDF presentations do not need it.",
         how: engines.is_empty().then(|| tex_install_hint(f.os).to_string()),
     });
+    let ai = f.api_key || f.claude_code == Some(true);
+    out.push(Check {
+        name: "AI connection",
+        status: if ai { Status::Ready } else { Status::Optional },
+        found: match (f.claude_code, f.api_key) {
+            (Some(true), _) => "An AI brain is installed on this computer".to_string(),
+            (_, true) => "An AI API key is set".to_string(),
+            (None, false) => "Looking for AI brains…".to_string(),
+            (Some(false), false) => "No AI brain yet".to_string(),
+        },
+        used_for: "Asking the AI assistant. The offline coach works without it.",
+        how: (!ai && f.claude_code.is_some()).then(|| "Open the AI assistant (A): its AI brains list shows how to get Claude, GPT, Gemini or the offline Ollama.".to_string()),
+    });
     out.push(Check {
         name: "Web browser",
         status: Status::Info,
@@ -109,7 +125,7 @@ mod tests {
     use super::*;
 
     fn facts(os: Os) -> Facts {
-        Facts { os, pdf_engine_error: None, tex_tools: vec![("pdflatex", false), ("xelatex", false), ("lualatex", false), ("synctex", false)] }
+        Facts { os, pdf_engine_error: None, tex_tools: vec![("pdflatex", false), ("xelatex", false), ("lualatex", false), ("synctex", false)], claude_code: Some(false), api_key: false }
     }
 
     #[test]
