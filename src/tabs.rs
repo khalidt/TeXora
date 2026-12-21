@@ -52,6 +52,7 @@ tab_state! {
     side: Sidecar = Sidecar::default(),
     notes: Notes = Notes::new(),
     notes_dirty: Option<Instant> = None,
+    ink_dirty: Option<Instant> = None,
     notes_view: NotesView = NotesView::Auto,
     note_draft: Option<(usize, String)> = None,
     note_focus: bool = false,
@@ -133,6 +134,9 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i != self.active && i < self.tabs.len() {
+            if self.ink_dirty.is_some() {
+                self.save_side();
+            }
             self.stow();
             self.active = i;
             self.stow();
