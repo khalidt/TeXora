@@ -12,6 +12,7 @@ mod analytics;
 mod app;
 mod bidi;
 mod rtl_edit;
+mod safe_file;
 mod cli;
 mod deck;
 mod image_prep;
