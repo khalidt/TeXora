@@ -74,6 +74,18 @@ fn divider(ui: &mut Ui) {
     ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, LINE));
 }
 
+/// Text on one line, shortened with "…" to the width it has. Measured, since Chinese and Japanese
+/// letters are about twice as wide as Latin ones. Where only a letter or two fit, they show without
+/// the "…", which would take their place.
+pub fn one_line(p: &Painter, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<Galley> {
+    let mut job = text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(20.0));
+    if width < 3.0 * job.sections[0].format.font_id.size {
+        job.wrap.overflow_character = None;
+    }
+    p.layout_job(job)
+}
+
 impl App {
     fn tip(&self, a: Action) -> String {
         match self.st.keys.iter().find(|(x, _)| *x == a).and_then(|(_, k)| k.first()) {
@@ -181,13 +193,9 @@ impl App {
             let color = if here { INK } else { MUTED };
             let glyph = Rect::from_center_size(pos2(rect.left() + 17.0, cell.center().y), Vec2::splat(15.0));
             icons::paint(ui.painter(), glyph, if home { Icon::Home } else { Icon::Pdf }, color);
-            let room_for_text = ((width - 54.0) / 7.2).max(3.0) as usize;
-            let shown: String = if title.chars().count() > room_for_text {
-                title.chars().take(room_for_text.saturating_sub(1)).chain(['…']).collect()
-            } else {
-                title.clone()
-            };
-            ui.painter().text(pos2(rect.left() + 30.0, cell.center().y), Align2::LEFT_CENTER, shown, FontId::proportional(13.5), color);
+            // Up to the close button.
+            let shown = one_line(ui.painter(), &title, FontId::proportional(13.5), color, width - 54.0);
+            ui.painter().galley(pos2(rect.left() + 30.0, cell.center().y - shown.size().y / 2.0), shown, color);
             let button = Rect::from_center_size(pos2(rect.right() - 15.0, cell.center().y), Vec2::splat(22.0));
             let mut slot = ui.new_child(UiBuilder::new().max_rect(button));
             let tip = if self.closing_ends_app(id) { "Close TeXora" } else { "Close tab" };
