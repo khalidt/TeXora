@@ -1,6 +1,8 @@
 //! Records how a talk or rehearsal went, slide by slide, plus what is saved beside each deck.
+use crate::safe_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum InkKind {
@@ -131,15 +133,29 @@ impl Sidecar {
     }
     pub fn load(pdf: &std::path::Path) -> Self {
         // Decks used before the app was renamed keep their ink and timings.
-        std::fs::read_to_string(Self::path_for(pdf))
-            .or_else(|_| std::fs::read_to_string(pdf.with_extension("texpress.json")))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        let path = Self::path_for(pdf);
+        let read = match safe_file::read(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let older = safe_file::read(&pdf.with_extension("texpress.json"));
+                if older.as_ref().is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+                    safe_file::keep_unread(&path);
+                }
+                return older.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            }
+            r => r,
+        };
+        let Ok(bytes) = read else { return Self::default() };
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            // An empty file holds nothing to lose.
+            if !bytes.is_empty() {
+                safe_file::keep_damaged(&path, bytes);
+            }
+            Self::default()
+        })
     }
     pub fn save(&self, pdf: &std::path::Path) -> Result<(), String> {
         let t = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(Self::path_for(pdf), t).map_err(|e| e.to_string())
+        safe_file::write(&Self::path_for(pdf), t.as_bytes()).map_err(|e| e.to_string())
     }
 }
 
@@ -201,6 +217,26 @@ mod tests {
         assert_eq!(back.target_minutes, 25.0);
         assert_eq!(back.ink["3"][0].color, [1, 2, 3]);
         assert_eq!(back.sessions[0], session());
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("txp-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("talk.pdf");
+        let half = r#"{"ink":{"3":[{"kind":"Pen","col"#;
+        std::fs::write(Sidecar::path_for(&pdf), half).unwrap();
+        let mut side = Sidecar::load(&pdf);
+        side.bookmarks.insert(4);
+        side.save(&pdf).unwrap();
+        side.bookmarks.insert(5);
+        side.save(&pdf).unwrap();
+        assert_eq!(Sidecar::load(&pdf).bookmarks, BTreeSet::from([4, 5]));
+        let aside: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| *p != Sidecar::path_for(&pdf)).collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), half);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

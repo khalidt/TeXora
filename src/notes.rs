@@ -1,5 +1,7 @@
 //! Text speaker notes: Markdown side files, `\note{}` in LaTeX source, and .pdfpc imports.
+use crate::safe_file;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// The notes file of a presentation, in the same folder, named after it: `Lecture.pdf` (or
@@ -15,18 +17,28 @@ pub fn older_notes_file(deck: &Path) -> PathBuf {
 
 /// The notes saved for a presentation, from its notes file (or the file under the older name).
 pub fn load_notes(deck: &Path) -> Notes {
-    let text = read_text(&notes_file(deck)).or_else(|| read_text(&older_notes_file(deck))).unwrap_or_default();
-    parse_md(&text)
+    let new = notes_file(deck);
+    let bytes = match safe_file::read(&new) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let older = safe_file::read(&older_notes_file(deck));
+            if older.as_ref().is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+                safe_file::keep_unread(&new);
+            }
+            older
+        }
+        r => r,
+    };
+    parse_md(&decode_text(&bytes.unwrap_or_default()))
 }
 
 /// Writes the notes into the presentation's notes file. A notes file under the older name becomes the
 /// new one first, so a presentation's notes stay in one file and nothing is left behind.
 pub fn save_notes(deck: &Path, notes: &Notes) -> std::io::Result<()> {
     let (new, old) = (notes_file(deck), older_notes_file(deck));
-    if !new.exists() && old.exists() {
+    if !new.exists() && old.exists() && safe_file::kept(&new).is_none() {
         let _ = std::fs::rename(&old, &new);
     }
-    std::fs::write(&new, to_md(notes))
+    safe_file::write(&new, to_md(notes).as_bytes())
 }
 
 /// Notes by frame number (0-based).
@@ -766,6 +778,25 @@ mod tests {
         assert_eq!(saved.get(&0).map(String::as_str), Some("Old note"));
         assert_eq!(saved.get(&1).map(String::as_str), Some("New note"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn notes_that_cannot_be_read_are_left_alone() {
+        let d = std::env::temp_dir().join(format!("txp-note-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Under the older name too: the new file must not hide it.
+        for (deck, file) in [("New.pdf", "New.note.md"), ("Old.pdf", "Old.notes.md")] {
+            let deck = d.join(deck);
+            let waiting = d.join(format!(".{file}.icloud"));
+            std::fs::write(&waiting, "").unwrap();
+            assert!(load_notes(&deck).is_empty());
+            std::fs::remove_file(&waiting).unwrap();
+            std::fs::write(d.join(file), "## Slide 1\nWritten before\n").unwrap();
+            assert!(save_notes(&deck, &Notes::from([(1, "New".to_string())])).is_err());
+            assert_eq!(load_notes(&deck), Notes::from([(0, "Written before".to_string())]));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

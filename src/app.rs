@@ -7,6 +7,7 @@ use crate::deck::{self, Deck};
 use crate::latex::{self, CompileResult, Problem};
 use crate::notes::{self, Notes, TexFrame};
 use crate::pdf::{self, Cmd, DocInfo, LinkTarget, PdfEngine, Region, RenderReq, Reply, SearchHit};
+use crate::safe_file;
 use crate::settings::{self, Action, KeyBind, Settings};
 use crate::tabs::Tab;
 use base64::Engine as _;
@@ -830,6 +831,16 @@ impl App {
         } else if !same && !self.status.starts_with("Compiled") {
             self.status.clear();
         }
+        if let Some(d) = self.deck_path.as_ref().filter(|_| !same) {
+            for p in [Sidecar::path_for(d), notes::notes_file(d)] {
+                let Some(why) = safe_file::kept(&p) else { continue };
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                self.status = match why {
+                    safe_file::Kept::Damaged(_) => format!("{name} is damaged. It is kept under another name when new data is saved."),
+                    safe_file::Kept::OutOfReach { .. } => format!("{name} could not be read. It is left as it is; what you add now goes into a copy beside it."),
+                };
+            }
+        }
     }
 
     /// Rehearsal numbers for checking the analytics screen; only used with --demo.
@@ -871,7 +882,8 @@ impl App {
             let s = &self.side;
             let used = !s.ink.is_empty() || !s.sessions.is_empty() || s.target_minutes > 0.0 || !s.bookmarks.is_empty() || !s.questions.is_empty() || !s.section_colors.is_empty();
             // An existing file is rewritten too, so removing the last mark sticks.
-            if used || Sidecar::path_for(p).exists() {
+            let path = Sidecar::path_for(p);
+            if used || (path.exists() && safe_file::kept(&path).is_none()) {
                 if let Err(e) = self.side.save(p) {
                     self.status = format!("Could not save this deck's data: {e}");
                 }
