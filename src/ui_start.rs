@@ -1,6 +1,7 @@
 //! The start page shown at every launch.
 use crate::app::*;
 use crate::icons::{self, logo, Icon};
+use crate::ui_chrome::one_line;
 use egui::*;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -16,8 +17,8 @@ pub fn age_text(then: SystemTime, now: SystemTime) -> String {
     }
 }
 
-/// Shortens a folder for display, keeping the part nearest the file.
-fn short_dir(p: &Path, max: usize) -> String {
+/// Shortens a folder to the width it has, keeping the part nearest the file.
+fn short_dir(p: &Path, max: f32, mut width_of: impl FnMut(char) -> f32) -> String {
     let mut s = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
     if let Some(h) = dirs::home_dir() {
         let home = h.display().to_string();
@@ -25,13 +26,19 @@ fn short_dir(p: &Path, max: usize) -> String {
             s = format!("~{rest}");
         }
     }
-    let n = s.chars().count();
-    if n > max {
-        let tail: String = s.chars().skip(n - max + 1).collect();
-        format!("…{tail}")
-    } else {
-        s
+    if s.chars().map(&mut width_of).sum::<f32>() <= max {
+        return s;
     }
+    let mut room = max - width_of('…');
+    let mut start = s.len();
+    for (i, c) in s.char_indices().rev() {
+        room -= width_of(c);
+        if room < 0.0 {
+            break;
+        }
+        start = i;
+    }
+    format!("…{}", &s[start..])
 }
 
 impl App {
@@ -129,16 +136,21 @@ impl App {
                 ui.painter().text(chip.center(), Align2::CENTER_CENTER, tag, FontId::new(11.5, FontFamily::Name("strong".into())), fg);
                 let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let main = if exists { INK } else { MUTED };
-                ui.painter().text(rect.min + vec2(62.0, 12.0), Align2::LEFT_TOP, name, FontId::new(15.0, FontFamily::Name("medium".into())), main);
-                let room = ((width - 200.0) / 7.0).max(16.0) as usize;
-                ui.painter().text(rect.min + vec2(62.0, 33.0), Align2::LEFT_TOP, short_dir(p, room), FontId::proportional(12.5), MUTED);
                 let when = if exists {
                     std::fs::metadata(p).and_then(|m| m.modified()).map(|t| age_text(t, now)).unwrap_or_default()
                 } else {
                     "File not found".to_string()
                 };
+                let small = FontId::proportional(12.5);
+                let when = ui.painter().layout_no_wrap(when, small.clone(), if exists { MUTED } else { BAD });
+                // The name and the folder end before the date, also where it stands while the bin button shows.
+                let room = width - 62.0 - 44.0 - when.size().x - 12.0;
+                let name = one_line(ui.painter(), &name, FontId::new(15.0, FontFamily::Name("medium".into())), main, room);
+                ui.painter().galley(rect.min + vec2(62.0, 12.0), name, main);
+                let dir = ui.fonts_mut(|f| short_dir(p, room, |c| f.glyph_width(&small, c)));
+                ui.painter().text(rect.min + vec2(62.0, 33.0), Align2::LEFT_TOP, dir, small, MUTED);
                 let right = if over { 44.0 } else { 14.0 };
-                ui.painter().text(pos2(rect.right() - right, rect.center().y), Align2::RIGHT_CENTER, when, FontId::proportional(12.5), if exists { MUTED } else { BAD });
+                ui.painter().galley(pos2(rect.right() - right - when.size().x, rect.center().y - when.size().y / 2.0), when, MUTED);
                 if over {
                     let b = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(28.0, 28.0));
                     // A fixed name per file, so a press and its release land on the same button.
@@ -220,8 +232,17 @@ mod tests {
 
     #[test]
     fn long_folders_keep_their_ending() {
-        let s = short_dir(Path::new("/a/very/long/folder/name/that/keeps/going/talk.pdf"), 16);
+        let s = short_dir(Path::new("/a/very/long/folder/name/that/keeps/going/talk.pdf"), 16.0, |_| 1.0);
         assert!(s.starts_with('…') && s.ends_with("keeps/going"), "{s}");
+    }
+
+    #[test]
+    fn folders_are_shortened_by_width() {
+        // Chinese letters count double here, as they do on screen.
+        let width = |c: char| if c.is_ascii() || c == '…' { 1.0 } else { 2.0 };
+        let folder = Path::new("/课程资料/春季学期/第三讲/talk.pdf");
+        assert_eq!(short_dir(folder, 25.0, width), "/课程资料/春季学期/第三讲");
+        assert_eq!(short_dir(folder, 12.0, width), "…学期/第三讲");
     }
 
     #[test]
