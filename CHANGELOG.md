@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.1
+
+### Fixed
+
+- **Long File Names:** File names in tabs and in Recent Files on the Home page are shortened to fit, measured by their actual width, so long Chinese, Japanese or wide Latin names no longer run over the close button, the date or the edge of the list. Long folders keep the part nearest the file. (#21)
+- **Damaged or Unreadable Data:** A presentation's `.texora.json` or `.note.md` that cannot be read when it opens is no longer treated as empty and written over. A damaged file is kept under another name (for example `talk.texora.unreadable-1700000000.json`) before the first save, and a file that cannot be read stays as it is, with new changes saved in a copy beside it. A message says so. These files are now replaced in one step, so a crash or a full disk never leaves half a file. (#22)
+
 ## 1.9.0
 
 ### Added
