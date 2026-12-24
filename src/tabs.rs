@@ -134,6 +134,10 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i != self.active && i < self.tabs.len() {
+            // A note being typed for a mark belongs to this presentation; it is kept, then closed.
+            self.finish_mark_note();
+            self.mark_edit = None;
+            // Ink not yet saved goes into this presentation's file before another tab comes forward.
             if self.ink_dirty.is_some() {
                 self.save_side();
             }
@@ -289,12 +293,42 @@ impl App {
         if self.deck.frames.is_empty() {
             return;
         }
-        self.status = if self.side.bookmarks.remove(&f) {
-            format!("Bookmark removed from slide {}.", f + 1)
+        if self.side.bookmarks.remove(&f) {
+            self.side.bookmark_notes.remove(&f);
+            self.status = format!("Bookmark removed from slide {}.", f + 1);
+            self.mark_note = None;
         } else {
             self.side.bookmarks.insert(f);
-            format!("Bookmarked slide {}.", f + 1)
-        };
+            self.offer_mark_note(false, f);
+        }
+        self.save_side();
+    }
+
+    /// After a bookmark or question mark is added: a small card for an optional note, where messages
+    /// show. It says what was added, so no separate message is needed.
+    fn offer_mark_note(&mut self, question: bool, frame: usize) {
+        self.finish_mark_note();
+        self.mark_note = Some(crate::app::MarkNote { question, frame, text: String::new(), since: std::time::Instant::now(), focus: self.by_click });
+    }
+
+    /// Closes the note card, keeping what was typed in it.
+    pub fn finish_mark_note(&mut self) {
+        let Some(m) = self.mark_note.take() else { return };
+        let text = m.text.trim().to_string();
+        if !text.is_empty() {
+            self.set_mark_note(m.question, m.frame, &text);
+        }
+    }
+
+    /// The note of a bookmark (or question mark) on `frame`; empty text removes it.
+    pub fn set_mark_note(&mut self, question: bool, frame: usize, text: &str) {
+        let notes = if question { &mut self.side.question_notes } else { &mut self.side.bookmark_notes };
+        let text = text.trim();
+        if text.is_empty() {
+            notes.remove(&frame);
+        } else {
+            notes.insert(frame, text.to_string());
+        }
         self.save_side();
     }
 
@@ -305,12 +339,14 @@ impl App {
             return;
         }
         if self.side.questions.remove(&f) {
+            self.side.question_notes.remove(&f);
             self.session.questions.retain(|q| *q != f);
             self.status = format!("Question mark removed from slide {}.", f + 1);
+            self.mark_note = None;
         } else {
             self.side.questions.insert(f);
             self.session.questions.push(f);
-            self.status = format!("Marked a question on slide {}.", f + 1);
+            self.offer_mark_note(true, f);
         }
         self.save_side();
     }

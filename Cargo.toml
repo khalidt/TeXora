@@ -1,6 +1,6 @@
 [package]
 name = "texora"
-version = "1.9.1"
+version = "1.9.2"
 edition = "2021"
 description = "TeXora: a LaTeX-native presenter for Beamer and PDF slides"
 license = "PolyForm-Noncommercial-1.0.0"

@@ -1,7 +1,7 @@
 //! Saved preferences and the configurable keyboard map.
 use crate::latex::Engine;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -466,17 +466,21 @@ impl Settings {
         s
     }
     pub fn save(&self) -> Result<(), String> {
-        let p = Self::path();
+        self.save_to(&Self::path())
+    }
+    fn save_to(&self, p: &Path) -> Result<(), String> {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&p, text).map_err(|e| e.to_string())?;
+        // In one step, so a crash or a full disk never leaves half a file (which would be set aside,
+        // and every setting would start over).
+        crate::safe_file::write(p, text.as_bytes()).map_err(|e| e.to_string())?;
         // The file can hold an API key, so only this user may read it.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
         }
         Ok(())
     }
@@ -489,6 +493,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_saved_whole_and_private() {
+        let d = std::env::temp_dir().join(format!("txp-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("TeXora/settings.json");
+        let s = Settings { api_key: "secret".into(), ..Settings::default() };
+        s.save_to(&p).unwrap();
+        s.save_to(&p).unwrap();
+        let back: Settings = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.api_key, "secret");
+        // Nothing half-written is left beside it.
+        assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn default_keys_do_not_clash_and_all_exist() {

@@ -98,7 +98,9 @@ impl App {
         let tip = self.tip(a);
         if icon_button(ui, icon, active, &tip).clicked() {
             let ctx = ui.ctx().clone();
+            self.by_click = true;
             self.run(a, &ctx);
+            self.by_click = false;
         }
     }
 
@@ -224,7 +226,9 @@ impl App {
         }
         if resp.clicked() {
             let c = ui.ctx().clone();
+            self.by_click = true;
             self.run(Action::AddBookmark, &c);
+            self.by_click = false;
         }
     }
 
@@ -752,7 +756,9 @@ impl App {
         let key = self.st.keys.iter().find(|(x, _)| *x == a).and_then(|(_, k)| k.first()).map(|k| k.text()).unwrap_or_default();
         if ui.add(Button::new(label).shortcut_text(key)).clicked() {
             let c = ui.ctx().clone();
+            self.by_click = true;
             self.run(a, &c);
+            self.by_click = false;
             ui.close();
         }
     }

@@ -233,10 +233,17 @@ pub fn latex_to_md(s: &str) -> String {
             i = skip_spaces(s, i + 4);
             continue;
         }
-        for (cmd, text) in [("\\textbackslash{}", "\\"), ("\\textasciitilde{}", "~"), ("\\textasciicircum{}", "^")] {
-            if rest.starts_with(cmd) {
+        // Written `\textbackslash{}`, or `\textbackslash` and a space (which TeX swallows), as in
+        // "\textbackslash includevideo" for "\includevideo".
+        for (cmd, text) in [("\\textbackslash", "\\"), ("\\textasciitilde", "~"), ("\\textasciicircum", "^")] {
+            if rest.starts_with(cmd) && !rest[cmd.len()..].starts_with(|c: char| c.is_ascii_alphabetic()) {
                 out.push_str(text);
                 i += cmd.len();
+                if s[i..].starts_with("{}") {
+                    i += 2;
+                } else {
+                    i = skip_spaces(s, i);
+                }
                 continue 'scan;
             }
         }
@@ -443,6 +450,29 @@ struct Span {
     label: Option<String>,
     /// For `\againframe{label}`: the frame it shows again (an index into the list).
     again: Option<usize>,
+    /// The `\note`s written just after the frame, outside it, which Beamer gives to this frame:
+    /// (where the command starts, where its braces start, where they end).
+    after: Vec<(usize, usize, usize)>,
+}
+
+/// The `\note`s right after a frame's end at `i`: Beamer gives a `\note` outside a frame to the frame
+/// before it. Spaces, blank lines and the `}` that closes a group around the frame (as in
+/// `{\setbeamercolor{…}\begin{frame}…\end{frame}}`) may come between; anything else ends the search.
+fn notes_after(clean: &str, mut i: usize) -> Vec<(usize, usize, usize)> {
+    let mut out = vec![];
+    loop {
+        i += clean[i..].len() - clean[i..].trim_start_matches(|c: char| c.is_whitespace() || c == '}').len();
+        let rest = &clean[i..];
+        if rest.starts_with("\\note") && !rest[5..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            let o = skip_opts(clean, i + 5);
+            if let Some((_, e)) = braced(clean, o) {
+                out.push((i, o, e));
+                i = e;
+                continue;
+            }
+        }
+        return out;
+    }
 }
 
 /// The value of `label=` in a frame's options, if it has one.
@@ -472,7 +502,8 @@ fn frame_spans(clean: &str, envs: &[String]) -> Vec<Span> {
                 let close = format!("\\end{{{name}}}");
                 let end = clean[after..].find(&close).map(|e| after + e).unwrap_or(clean.len());
                 let label = frame_label(&clean[after..skip_opts(clean, after).min(end)]);
-                out.push(Span { start: i, body: after, end, label, again: None });
+                let notes = notes_after(clean, (end + close.len()).min(clean.len()));
+                out.push(Span { start: i, body: after, end, label, again: None, after: notes });
                 i = end.max(after);
                 continue;
             }
@@ -481,7 +512,7 @@ fn frame_spans(clean: &str, envs: &[String]) -> Vec<Span> {
             let o = skip_opts(clean, i + 6);
             if let Some((_, e)) = braced(clean, o) {
                 let label = frame_label(&clean[i + 6..o]);
-                out.push(Span { start: i, body: o + 1, end: e - 1, label, again: None });
+                out.push(Span { start: i, body: o + 1, end: e - 1, label, again: None, after: notes_after(clean, e) });
                 i = e;
                 continue;
             }
@@ -489,7 +520,7 @@ fn frame_spans(clean: &str, envs: &[String]) -> Vec<Span> {
             let o = skip_opts(clean, i + 11);
             if let Some((name, e)) = braced(clean, o) {
                 let again = out.iter().position(|f| f.label.as_deref() == Some(name.trim()));
-                out.push(Span { start: i, body: e, end: e, label: None, again });
+                out.push(Span { start: i, body: e, end: e, label: None, again, after: vec![] });
                 i = e;
                 continue;
             }
@@ -537,7 +568,7 @@ pub fn set_frame_note_with(src: &str, frame: usize, note: &str, envs: &[String])
         None if span.body == span.end => return None,
         None => span,
     };
-    let (after, end) = (span.body, span.end);
+    let (after, end, outside) = (span.body, span.end, span.after.clone());
     if end >= clean.len() {
         return None;
     }
@@ -555,6 +586,8 @@ pub fn set_frame_note_with(src: &str, frame: usize, note: &str, envs: &[String])
             _ => np = at + 5,
         }
     }
+    // Then those just after the frame, which are its notes too.
+    spans.extend(outside);
     let end_o = to_orig(end);
     let line_start = src[..end_o].rfind('\n').map(|p| p + 1).unwrap_or(0);
     let before_end = &src[line_start..end_o];
@@ -613,6 +646,7 @@ pub fn parse_tex_frames_with(src: &str, envs: &[String]) -> Vec<TexFrame> {
             continue;
         }
         let body = &clean[start..end];
+        let outside = span.after.clone();
         let mut f = TexFrame { line: line_at(start), end_line: line_at(end), ..Default::default() };
         if let Some((t, _)) = braced(&clean, skip_opts(&clean, after)) {
             f.title = latex_to_md(t).replace(['*', '`'], "");
@@ -634,6 +668,12 @@ pub fn parse_tex_frames_with(src: &str, envs: &[String]) -> Vec<TexFrame> {
             } else {
                 np = at;
             }
+        }
+        for (_, o, e) in outside {
+            if !f.note.is_empty() {
+                f.note.push('\n');
+            }
+            f.note.push_str(&latex_to_md(&clean[o + 1..e - 1]));
         }
         frames.push(f);
     }
@@ -672,6 +712,66 @@ mod tests {
         assert_eq!(got, vec![("One", "Note one", 4), ("Two", "Note two", 7), ("Three", "Note three", 8), ("Four", "", 11)], "the definition in the preamble is not a frame");
         assert_eq!(f[2].end_line, 10);
         assert_eq!(f[3].end_line, 13);
+    }
+
+    /// As in the Video Guide template: a frame in a group (for its background) with its note after it.
+    const AFTER: &str = "\\begin{document}\n\
+{\\setbeamercolor{background canvas}{bg=navy}\n\
+\\begin{frame}[plain]\n\
+  \\vfill\n\
+\\end{frame}}\n\
+\\note{Written after the frame.}\n\
+\n\
+\\begin{frame}{Two}\n\
+  B \\note{Inside two}\n\
+\\end{frame}\n\
+\\note{After two}\n\
+\\frame{\\frametitle{Three} C}\n\
+\n\
+\\note[item]{After three}\n\
+\\begin{frame}{Four}\n\
+  D\n\
+\\end{frame}\n\
+\\end{document}\n";
+
+    #[test]
+    fn symbols_written_with_a_space_read_and_save_back_the_same() {
+        let tex = "one way to use \\textbackslash includevideo, a \\textasciitilde{} and \\textasciicircum 2.";
+        let md = latex_to_md(tex);
+        assert_eq!(md, "one way to use \\includevideo, a ~ and ^2.");
+        // Saved unchanged, it reads back the same, so nothing is escaped twice.
+        assert_eq!(latex_to_md(&md_to_latex(&md)), md);
+        // A longer command that only starts the same way is left alone.
+        assert_eq!(latex_to_md("\\textbackslashed"), "\\textbackslashed");
+    }
+
+    #[test]
+    fn a_note_just_after_a_frame_is_that_frames_note() {
+        let f = parse_tex_frames(AFTER);
+        let notes: Vec<&str> = f.iter().map(|x| x.note.as_str()).collect();
+        assert_eq!(notes, vec!["Written after the frame.", "Inside two\nAfter two", "After three", ""]);
+    }
+
+    #[test]
+    fn a_note_after_a_frame_is_changed_where_it_is() {
+        // Edited in place: no second \note inside the frame.
+        let s = set_frame_note(AFTER, 0, "Changed").unwrap();
+        assert!(s.contains("\\end{frame}}\n\\note{Changed}\n"), "{s}");
+        assert_eq!(s.matches("\\note").count(), AFTER.matches("\\note").count(), "{s}");
+        assert_eq!(parse_tex_frames(&s)[0].note, "Changed");
+        // Notes inside and after one frame become one, inside it.
+        let s = set_frame_note(AFTER, 1, "One note").unwrap();
+        assert!(s.contains("B \\note{One note}\n\\end{frame}\n\\frame"), "{s}");
+        assert_eq!(parse_tex_frames(&s)[1].note, "One note");
+        let s = set_frame_note(AFTER, 2, "Three again").unwrap();
+        assert!(s.contains("\\note[item]{Three again}"), "{s}");
+        // Removing a note removes the one after the frame too, and nothing else.
+        let s = set_frame_note(AFTER, 0, "").unwrap();
+        assert!(!s.contains("Written after"), "{s}");
+        assert_eq!(parse_tex_frames(&s).iter().map(|x| x.note.as_str()).collect::<Vec<_>>(), vec!["", "Inside two\nAfter two", "After three", ""]);
+        // A frame with no note at all still gets one inside it.
+        let s = set_frame_note(AFTER, 3, "Four").unwrap();
+        assert!(s.contains("D\n  \\note{Four}\n\\end{frame}\n\\end{document}"), "{s}");
     }
 
     #[test]
