@@ -30,6 +30,8 @@ pub fn apply_theme(ctx: &Context) {
         list.extend(fallback.iter().cloned());
         fonts.families.insert(FontFamily::Name(family.into()), list);
     }
+    #[cfg(target_os = "macos")]
+    crate::letters::add_families(&mut fonts);
     ctx.set_fonts(fonts);
     ctx.set_theme(Theme::Light);
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
