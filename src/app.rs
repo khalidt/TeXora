@@ -458,6 +458,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::ui_chrome::apply_theme(&ctx);
+        #[cfg(target_os = "macos")]
+        crate::letters::install(&ctx);
         let wake = ctx.clone();
         let engine = pdf::spawn(move || wake.request_repaint());
         let (compile_tx, compile_rx) = channel();
