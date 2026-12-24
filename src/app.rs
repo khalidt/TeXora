@@ -291,6 +291,8 @@ pub struct App {
     pub side: Sidecar,
     pub notes: Notes,
     pub notes_dirty: Option<Instant>,
+    /// When the ink last changed, until it is saved.
+    pub ink_dirty: Option<Instant>,
     pub notes_view: NotesView,
     pub swap: bool,
 
@@ -525,6 +527,7 @@ impl App {
             side: Sidecar::default(),
             notes: Notes::new(),
             notes_dirty: None,
+            ink_dirty: None,
             notes_view: NotesView::Auto,
             swap: false,
             tool: Tool::Pointer,
@@ -889,6 +892,7 @@ impl App {
                 }
             }
         }
+        self.ink_dirty = None;
     }
 
     // ---------- editing notes ----------
@@ -1282,6 +1286,12 @@ impl App {
         if let Some(t) = self.notes_dirty {
             if t.elapsed().as_secs_f32() > 1.0 {
                 self.save_notes();
+            }
+        }
+        // Ink is saved once the pen rests, so a crash during a talk loses next to nothing.
+        if let Some(t) = self.ink_dirty.filter(|_| self.stroke.is_none()) {
+            if t.elapsed().as_secs_f32() > 1.0 {
+                self.save_side();
             }
         }
 
@@ -1706,26 +1716,35 @@ impl App {
             let k = self.ink_key();
             self.side.ink.entry(k).or_default().push(s);
             self.session.ink_strokes += 1;
+            self.ink_dirty = Some(Instant::now());
         }
     }
 
     pub fn erase_at(&mut self, p: [f32; 2]) {
         let k = self.ink_key();
         if let Some(list) = self.side.ink.get_mut(&k) {
+            let before = list.len();
             list.retain(|s| !s.points.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 0.015));
+            if list.len() != before {
+                self.ink_dirty = Some(Instant::now());
+            }
         }
     }
 
     pub fn undo_ink(&mut self) {
         let k = self.ink_key();
         if let Some(list) = self.side.ink.get_mut(&k) {
-            list.pop();
+            if list.pop().is_some() {
+                self.ink_dirty = Some(Instant::now());
+            }
         }
     }
 
     pub fn clear_ink(&mut self) {
         let k = self.ink_key();
-        self.side.ink.remove(&k);
+        if self.side.ink.remove(&k).is_some() {
+            self.ink_dirty = Some(Instant::now());
+        }
     }
 
     // ---------- editing notes ----------
