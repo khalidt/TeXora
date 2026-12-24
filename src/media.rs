@@ -6,7 +6,29 @@
 //! PDFium does not expose these annotations' files, so this reads the PDF's objects itself: the plain
 //! ones (`12 0 obj ... endobj`) and those packed into compressed object streams.
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// The kinds of file a clip may be: video, sound or a GIF. Never a program, a script or a folder.
+const MEDIA: [&str; 11] = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "gif", "mp3", "wav", "m4a", "flv"];
+
+/// True when the file name ends in one of the media kinds TeXora opens.
+pub fn is_media_name(name: &str) -> bool {
+    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| MEDIA.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The file of a `\movie`: a video beside the PDF, or in a folder inside the PDF's folder. Anything else
+/// the PDF may name (a path elsewhere on the computer, `..`, a link leading out of the folder, or a file
+/// that is not a video) counts as not found, so a PDF can never make TeXora open a program.
+fn clip_beside(pdf: &Path, name: &str) -> Option<PathBuf> {
+    let rel = Path::new(name);
+    if !is_media_name(name) || !rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let dir = pdf.parent()?;
+    let file = dir.join(rel);
+    let (real_dir, real) = (dir.canonicalize().ok()?, file.canonicalize().ok()?);
+    (real.starts_with(&real_dir) && real.is_file()).then_some(file)
+}
 
 /// A clip on a page. `rect` is in PDF points (x0, y0, x1, y1, from the bottom left), as in the file.
 #[derive(Clone, Debug, PartialEq)]
@@ -189,7 +211,7 @@ impl Objects {
                 let Some(name) = value(movie, "/F").map(|v| self.resolve(v)).and_then(|v| literal(v).or_else(|| value(v, "/F").and_then(literal))) else {
                     continue;
                 };
-                let file = pdf.parent().map(|d| d.join(&name)).filter(|p| p.exists());
+                let file = clip_beside(pdf, &name);
                 let label = value(t, "/T").and_then(literal).unwrap_or_default();
                 out.push(MediaClip { rect, autoplay: !label.is_empty() && page_open_plays(&label), repeat: compact.contains("/Repeat"), file, name });
             } else if subtype.contains("/Subtype/RichMedia") && !subtype.contains("/Subtype/RichMediaC") {
@@ -204,9 +226,7 @@ impl Objects {
                     let Some(name) = literal(&rest[p..]) else { break };
                     let after = &rest[p + name.len() + 2..];
                     if let Some(n) = reference(after.trim_start()) {
-                        let lower = name.to_lowercase();
-                        let media = [".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".gif", ".mp3", ".wav", ".m4a", ".flv"].iter().any(|e| lower.ends_with(e));
-                        if media && best.is_none() {
+                        if is_media_name(&name) && best.is_none() {
                             best = Some((name.clone(), n));
                         }
                     }
@@ -238,15 +258,79 @@ pub fn open_with_system(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
+    return shell_open(path);
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(not(target_os = "windows"))]
     r.map(|_| ())
+}
+
+/// Windows' own "open", as a double-click does. Through `cmd /C start`, a `&` or `|` in a file name
+/// would start another command; here the name is only ever a name.
+#[cfg(target_os = "windows")]
+fn shell_open(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(hwnd: *mut core::ffi::c_void, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+    }
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (op, file) = (wide("open".as_ref()), wide(path.as_os_str()));
+    // 1 is SW_SHOWNORMAL. A result above 32 means it worked.
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    if r > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("Windows could not open it (code {r})")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fresh_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("txp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_movie_is_only_a_video_inside_the_pdfs_folder() {
+        let d = fresh_dir("movie");
+        std::fs::create_dir_all(d.join("talk/videos")).unwrap();
+        std::fs::create_dir_all(d.join("talk/folder.mp4")).unwrap();
+        std::fs::write(d.join("talk/clip.mp4"), "v").unwrap();
+        std::fs::write(d.join("talk/videos/Demo.MOV"), "v").unwrap();
+        std::fs::write(d.join("talk/run.command"), "#!/bin/sh").unwrap();
+        std::fs::write(d.join("outside.mp4"), "v").unwrap();
+        let pdf = d.join("talk/talk.pdf");
+        assert_eq!(clip_beside(&pdf, "clip.mp4"), Some(d.join("talk/clip.mp4")));
+        assert_eq!(clip_beside(&pdf, "videos/Demo.MOV"), Some(d.join("talk/videos/Demo.MOV")));
+        // Programs and scripts, paths out of the folder, full paths and folders are never opened.
+        for name in ["run.command", "../outside.mp4", "videos/../../outside.mp4", "folder.mp4", "missing.mp4", "/System/Applications/Calculator.app"] {
+            assert_eq!(clip_beside(&pdf, name), None, "{name}");
+        }
+        assert_eq!(clip_beside(&pdf, &d.join("outside.mp4").display().to_string()), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("outside.mp4"), d.join("talk/link.mp4")).unwrap();
+            assert_eq!(clip_beside(&pdf, "link.mp4"), None, "a link out of the folder");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_movie_naming_a_program_is_not_found() {
+        let d = fresh_dir("movie-pdf");
+        std::fs::write(d.join("run.command"), "#!/bin/sh").unwrap();
+        let pdf = b"%PDF-1.5\n7 0 obj\n<< /Type /Annot /Subtype /Movie /T (m) /Movie << /F (run.command) >> /Rect [28 98 141 185] >>\nendobj\n9 0 obj\n<< /S /Movie /T (m) /Operation /Play >>\nendobj\n";
+        let clips = Objects::read(pdf).clips(&d.join("talk.pdf"), &d.join("unpacked"));
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].file, None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn values_references_and_strings_are_read() {

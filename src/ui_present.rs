@@ -114,6 +114,69 @@ fn round_swatch(ui: &mut Ui, rgb: &mut [u8; 3], d: f32) -> Response {
     resp
 }
 
+/// For a text box of several lines where Enter finishes and Shift+Enter starts a new line: true when
+/// a plain Enter was pressed while the box `id` has the keyboard. The Enter is taken before the box
+/// sees it, so it adds no line. Call it before adding the box.
+pub fn plain_enter(ui: &Ui, id: Id) -> bool {
+    ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift && !modifiers.alt && !modifiers.command));
+            at.map(|k| i.events.remove(k)).is_some()
+        })
+}
+
+/// A note box, `rows` lines high at first, that keeps its size as you type: a longer note scrolls
+/// inside it. Its lower right corner resizes it: taller, and wider too where `wider` allows (the
+/// sidebar sets its own width). The size is remembered. Returns the text box's response.
+pub fn note_box(ui: &mut Ui, text: &mut String, id: Id, hint: &str, width: f32, rows: usize, wider: bool) -> Response {
+    let row = ui.text_style_height(&TextStyle::Body);
+    let start = vec2(width, row * rows as f32 + 14.0);
+    // The card above the timer (wider) stays clear of most of the screen.
+    let (max_w, max_h) = if wider { (720.0, 320.0) } else { (width, 600.0) };
+    // The border goes round the scrolling area, so scrolling never cuts it off.
+    let border = if ui.memory(|m| m.has_focus(id)) { Stroke::new(1.5, LEAF) } else { Stroke::new(1.0, Color32::from_rgb(196, 194, 188)) };
+    Resize::default()
+        .id_salt(id.with("size"))
+        .default_size(start)
+        .min_size(vec2(width.min(120.0), row + 14.0))
+        .max_size(vec2(max_w, max_h))
+        .resizable([wider, true])
+        .with_stroke(false)
+        .show(ui, |ui| {
+            let size = ui.available_size();
+            Frame::new().fill(Color32::WHITE).stroke(border).corner_radius(6).inner_margin(Margin::symmetric(6, 4)).show(ui, |ui| {
+                // What is left inside the margins (6 and 4 each side) and the border (up to 1.5): never
+                // more, or the box would grow a little every frame (Resize widens to fit its contents).
+                let inner = (size - vec2(16.0, 12.0)).max(vec2(40.0, row));
+                ScrollArea::vertical().id_salt(id.with("scroll")).max_height(inner.y).min_scrolled_height(inner.y).max_width(inner.x).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(TextEdit::multiline(text).id(id).hint_text(hint).desired_width(inner.x - 14.0).desired_rows(rows).frame(Frame::NONE))
+                })
+                .inner
+            })
+            .inner
+        })
+}
+
+/// The start of a note, for showing it folded: its first sentence, or its first line, and whether
+/// more follows.
+pub fn note_start(note: &str) -> (String, bool) {
+    let note = note.trim();
+    let line = note.lines().next().unwrap_or("").trim();
+    // The first sentence ends at . ! ? (or 。 ؟ !) followed by a space, or at the line's end.
+    let mut end = line.len();
+    for (i, c) in line.char_indices() {
+        let after = &line[i + c.len_utf8()..];
+        if matches!(c, '。' | '！' | '？') || (matches!(c, '.' | '!' | '?' | '؟') && (after.is_empty() || after.starts_with(' '))) {
+            end = i + c.len_utf8();
+            break;
+        }
+    }
+    // The note is trimmed and starts with its first line, so what is shown is always its beginning.
+    let first = line[..end].trim().to_string();
+    let more = note.len() > first.len();
+    (first, more)
+}
+
 pub fn sid(name: &str) -> Id {
     Id::NULL.with(name)
 }
@@ -937,8 +1000,20 @@ impl App {
     /// Previous and next, the slide number and the overlay step, under the main column.
     fn nav_row(&mut self, ui: &mut Ui, r: Rect, s: f32) {
         use crate::settings::Action;
-        let k = s.min(1.2);
         let p = ui.painter().clone();
+        // In a narrow panel (a sidebar open in a small window) the whole row gets smaller to fit,
+        // instead of running under the slides beside it.
+        let mut s = s;
+        for _ in 0..4 {
+            let need = self.nav_row_width(&p, s, true);
+            if need <= r.width() || s <= 0.6 {
+                break;
+            }
+            s = (s * r.width() / need).max(0.6);
+        }
+        // Still too narrow: the duration's label goes (Present > Set talk duration still sets it).
+        let show_dur = self.nav_row_width(&p, s, true) <= r.width();
+        let k = s.min(1.2);
         let frames = self.deck.frames.len().max(1);
         let talk = self.deck.talk_frames().max(1);
         let number = format!("{} / {frames}", self.frame() + 1);
@@ -956,7 +1031,7 @@ impl App {
         let (bw, bh) = (56.0 * k, (40.0 * k).min(r.height() - 8.0));
         let space = 18.0 * k;
         // The timer sits left of the previous button; in a narrow panel the step text gives way first.
-        let timer_w = self.timer_width(&p, s);
+        let timer_w = self.timer_width(&p, s, show_dur);
         let timer_gap = 28.0 * k;
         let (w1, w2) = (g1.size().x, g2.size().x);
         let nav_w = |tag_shown: bool| bw * 2.0 + space * 2.0 + w1 + if tag_shown { 12.0 * k + w2 } else { 0.0 };
@@ -964,7 +1039,9 @@ impl App {
         let total = timer_w + timer_gap + nav_w(show_tag);
         let cy = r.center().y;
         let mut x = (r.center().x - total / 2.0).max(r.left());
-        self.timer_controls(ui, x, cy, s);
+        // Messages sit at the left of this row, just above it.
+        self.timer_anchor = Some(pos2(r.left() + 4.0, cy - bh / 2.0));
+        self.timer_controls(ui, x, cy, s, show_dur);
         x += timer_w + timer_gap;
         let last = self.deck.slides.len().saturating_sub(1);
         let prev = Rect::from_min_size(pos2(x, cy - bh / 2.0), vec2(bw, bh));
@@ -988,6 +1065,15 @@ impl App {
             self.run(Action::Next, &ctx);
         }
         icons::paint(&p, Rect::from_center_size(next.center(), Vec2::splat(18.0 * k)), Icon::Next, if self.cur < last { INK } else { Color32::from_gray(190) });
+    }
+
+    /// The narrowest the row under the main panel can be at size `s`: the timer, the two buttons and
+    /// the slide number, without the step text.
+    fn nav_row_width(&self, p: &Painter, s: f32, show_dur: bool) -> f32 {
+        let k = s.min(1.2);
+        let number = format!("{} / {}", self.frame() + 1, self.deck.frames.len().max(1));
+        let w1 = p.layout_no_wrap(number, FontId::new(20.0 * k, FontFamily::Name("medium".into())), INK).size().x;
+        self.timer_width(p, s, show_dur) + 28.0 * k + 56.0 * k * 2.0 + 18.0 * k * 2.0 + w1
     }
 
     /// Bookmark and question badges. These are for the presenter, so the audience window has none.
@@ -1305,6 +1391,8 @@ impl App {
         let line = size * 1.35;
         let bar_h = (42.0 * k).max(32.0);
         let bar = Rect::from_min_max(pos2(rect.left() + 10.0 * k, rect.bottom() - bar_h), pos2(rect.right() - 10.0 * k, rect.bottom()));
+        // Messages go above this bar, so they never cover Play and Speed.
+        self.message_ceiling = Some(bar.top() - 2.0);
         let view = Rect::from_min_max(rect.min + vec2(16.0 * k, 4.0 * k), pos2(rect.right() - 16.0 * k, bar.top() - 6.0 * k));
         // The reading line sits a third of the way down; the script starts and ends with room so its
         // first and last lines can reach it.
@@ -1591,25 +1679,153 @@ impl App {
         self.section_timeline(ui, line, k);
         self.timer_row(ui, Rect::from_min_max(pos2(r.left(), line.bottom() + 6.0 * k), pos2(r.right(), r.bottom() - 4.0 * k)), s);
 
-        // Messages sit above the bar for a few seconds, clear of the numbers.
+        // Messages sit above the bar, clear of the numbers, for 4 to 8 seconds. One that comes straight
+        // after another (the rebuild's, just after "Notes saved") waits its turn instead of replacing it.
+        // A message about work under way ("Compiling…") gives way at once.
+        const AT_LEAST: f32 = 4.0;
+        const AT_MOST: f32 = 8.0;
         if self.status_seen.0 != self.status {
             self.status_seen = (self.status.clone(), std::time::Instant::now());
+            let on = self.status_on.as_ref().map(|(m, _)| m.as_str());
+            if !self.status.is_empty() && on != Some(self.status.as_str()) && self.status_waiting.back() != Some(&self.status) {
+                self.status_waiting.push_back(self.status.clone());
+                // Only the newest two wait; older ones would be out of date by their turn.
+                while self.status_waiting.len() > 2 {
+                    self.status_waiting.pop_front();
+                }
+            }
         }
-        if !self.status.is_empty() && self.status_seen.1.elapsed().as_secs_f32() > 8.0 && self.doc.is_some() {
+        if !self.status.is_empty() && self.status_seen.1.elapsed().as_secs_f32() > AT_MOST && self.doc.is_some() {
             self.status.clear();
+        }
+        let waiting = !self.status_waiting.is_empty();
+        let shown_for = self.status_on.as_ref().map(|(m, t)| if m.ends_with('…') && waiting { AT_LEAST } else { t.elapsed().as_secs_f32() });
+        if shown_for.is_none_or(|t| t >= AT_LEAST) {
+            if let Some(next) = self.status_waiting.pop_front() {
+                self.status_on = Some((next, std::time::Instant::now()));
+            } else if shown_for.is_some_and(|t| t >= AT_MOST) {
+                self.status_on = None;
+            }
+        }
+        if self.status_on.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
         // The last compile's errors stay in view until the file compiles cleanly.
         let compile_problem = (self.src.is_some() && self.compile_ok == Some(false) && !self.compiling).then(|| {
             let first = self.problems.iter().find(|p| p.is_error).map(|p| format!("{}{}", p.line.map(|l| format!("line {l}: ")).unwrap_or_default(), p.message));
             format!("LaTeX: {}  Fix it in your editor and save; the slides rebuild.", first.unwrap_or_else(|| self.compile_note.clone()))
         });
-        let msg = self.engine_error.clone().or(if self.status.is_empty() { compile_problem.clone() } else { None }).unwrap_or_else(|| self.status.clone());
-        if !msg.is_empty() {
+        // Both are set again each frame by the rows drawn before this one.
+        let (anchor, ceiling) = (self.timer_anchor.take(), self.message_ceiling.take());
+        let on = self.status_on.as_ref().map(|(m, _)| m.clone());
+        let msg = self.engine_error.clone().or(on).or(compile_problem.clone()).unwrap_or_default();
+        // At the left, just above the timer row, never over it (and above the teleprompter's own
+        // controls); above the bar when there is no timer row. Kept inside the window.
+        let (left, bottom) = match anchor {
+            Some(a) => (a.x, a.y - 6.0),
+            None => (r.left() + 8.0, r.top() - 10.0),
+        };
+        let bottom = ceiling.map_or(bottom, |c| bottom.min(c - 6.0));
+        // The note card for a mark just added says what was added, so it takes the message's place.
+        if self.mark_note.is_some() && self.engine_error.is_none() {
+            let ctx = ui.ctx().clone();
+            self.mark_note_card(&ctx, left.max(r.left()), bottom);
+        } else if !msg.is_empty() {
             let color = if self.engine_error.is_some() { BAD } else if compile_problem.as_ref() == Some(&msg) { Color32::from_rgb(255, 196, 120) } else { Color32::WHITE };
             let g = p.layout_no_wrap(msg, FontId::proportional(14.0), color);
-            let box_r = Rect::from_min_size(pos2(r.left() + 8.0, r.top() - g.size().y - 20.0), g.size() + vec2(18.0, 10.0));
+            let size = g.size() + vec2(18.0, 10.0);
+            let left = left.min(r.right() - size.x).max(r.left());
+            let box_r = Rect::from_min_size(pos2(left, bottom - size.y), size);
             p.rect_filled(box_r, 6.0, Color32::from_rgba_unmultiplied(40, 40, 40, 225));
             p.galley(box_r.min + vec2(9.0, 5.0), g, color);
+        }
+    }
+
+    /// The card after a bookmark or question mark is added: what was added, and a line for an optional
+    /// note, shown in the Contents sidebar. Enter or Save keeps the note; Skip or Esc closes the card.
+    /// Left alone with nothing typed, it goes after 8 seconds; going to another slide keeps what was
+    /// typed and closes it.
+    fn mark_note_card(&mut self, ctx: &Context, left: f32, bottom: f32) {
+        let Some(m) = self.mark_note.clone() else { return };
+        if m.frame != self.frame() {
+            self.finish_mark_note();
+            return;
+        }
+        let id = sid("mark-note-text");
+        if m.focus {
+            ctx.memory_mut(|mem| mem.request_focus(id));
+        }
+        let mut text = m.text.clone();
+        let (mut save, mut skip, mut focused) = (false, false, false);
+        let what = if m.question { format!("Question marked on slide {}", m.frame + 1) } else { format!("Bookmarked slide {}", m.frame + 1) };
+        let hint = if m.question { "What was asked? (optional)" } else { "Add a note (optional)" };
+        // The card stands on the line just above the timer: its top is that line less last frame's
+        // height. While it is being resized (the pointer held down after pressing on it), its top
+        // stays put; otherwise growing it would move its top and the drag would grow it again.
+        let (h_id, top_id, held_id) = (sid("mark-note-h"), sid("mark-note-top"), sid("mark-note-held"));
+        let last_h: f32 = ctx.data(|d| d.get_temp(h_id)).unwrap_or(90.0);
+        let held = ctx.data(|d| d.get_temp::<bool>(held_id)).unwrap_or(false) && ctx.input(|i| i.pointer.any_down());
+        let top = if held { ctx.data(|d| d.get_temp::<f32>(top_id)).unwrap_or(bottom - last_h) } else { bottom - last_h };
+        let resp = Area::new(sid("mark-note")).order(Order::Foreground).pivot(Align2::LEFT_TOP).fixed_pos(pos2(left, top)).show(ctx, |ui| {
+            Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, CARD_LINE)).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                    if m.question {
+                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), Icon::Ask, WARN);
+                    } else {
+                        let [red, green, blue] = self.section_color(m.frame);
+                        ribbon(ui.painter(), Rect::from_center_size(r.center(), vec2(10.0, 15.0)), Color32::from_rgb(red, green, blue));
+                    }
+                    ui.label(RichText::new(what).size(13.0).color(INK));
+                });
+                // Several lines: Enter saves, Shift+Enter starts a new line. Two lines high; a longer
+                // note scrolls inside the box instead of making it taller.
+                ui.horizontal_top(|ui| {
+                    if plain_enter(ui, id) {
+                        save = true;
+                    }
+                    let edit = note_box(ui, &mut text, id, hint, 260.0, 2, true);
+                    focused = edit.has_focus();
+                    if sized_button(ui, Icon::Check, true, "Save (Enter). Shift+Enter starts a new line.", 28.0, 14.0).clicked() {
+                        save = true;
+                    }
+                    if sized_button(ui, Icon::Close, false, "Skip (Esc)", 28.0, 12.0).clicked() {
+                        skip = true;
+                    }
+                });
+            });
+        });
+        let hovered = resp.response.contains_pointer();
+        let rect = resp.response.rect;
+        let pressed_here = ctx.input(|i| i.pointer.primary_pressed() && i.pointer.press_origin().is_some_and(|p| rect.contains(p)));
+        let still_held = (held || pressed_here) && ctx.input(|i| i.pointer.any_down());
+        ctx.data_mut(|d| {
+            d.insert_temp(h_id, rect.height());
+            d.insert_temp(top_id, top);
+            d.insert_temp(held_id, still_held);
+        });
+        if (rect.height() - last_h).abs() > 0.5 {
+            // The new height moves the card on the next frame.
+            ctx.request_repaint();
+        }
+        if let Some(n) = self.mark_note.as_mut() {
+            n.text = text.clone();
+            // The click that added the mark ends after the card first shows and would take the focus
+            // back, so it is asked for again until the line has it (for half a second at most).
+            if focused || n.since.elapsed().as_secs_f32() > 0.5 {
+                n.focus = false;
+            }
+        }
+        if save {
+            let kind = if m.question { "question" } else { "bookmark" };
+            self.finish_mark_note();
+            if !text.trim().is_empty() {
+                self.status = format!("Note saved with the {kind} on slide {}", m.frame + 1);
+            }
+        } else if skip || (!focused && !hovered && text.trim().is_empty() && m.since.elapsed().as_secs_f32() > 8.0) {
+            self.mark_note = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 
@@ -1685,20 +1901,20 @@ impl App {
     }
 
     /// How wide `timer_controls` will be, so the row under the main panel can be laid out.
-    fn timer_width(&self, p: &Painter, s: f32) -> f32 {
+    fn timer_width(&self, p: &Painter, s: f32, show_dur: bool) -> f32 {
         let k = s.min(1.2);
         let t: String = fmt_time(self.elapsed as f32).chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect();
         let time_w = p.layout_no_wrap(t, FontId::new(22.0 * k, FontFamily::Name("strong".into())), INK).size().x;
         let target = self.side.target_minutes;
         let dur = if target > 0.0 { format!("of {}", fmt_time(target * 60.0)) } else { "Set duration".to_string() };
-        let dur_w = p.layout_no_wrap(dur, FontId::proportional(18.0 * k), MUTED).size().x;
+        let dur_w = if show_dur { p.layout_no_wrap(dur, FontId::proportional(18.0 * k), MUTED).size().x + 16.0 * k } else { 4.0 * k };
         let btn = (32.0 * s).clamp(26.0, 40.0);
-        30.0 * k + time_w + 12.0 * k + dur_w + 16.0 * k + btn * 3.0 + 6.0
+        30.0 * k + time_w + 12.0 * k + dur_w + btn * 3.0 + 6.0
     }
 
     /// Time elapsed (click to pause), the duration (click to set it), and play, pause and stop,
     /// starting at `x0` on the line `cy`.
-    fn timer_controls(&mut self, ui: &mut Ui, x0: f32, cy: f32, s: f32) {
+    fn timer_controls(&mut self, ui: &mut Ui, x0: f32, cy: f32, s: f32, show_dur: bool) {
         let k = s.min(1.2);
         let p = ui.painter().clone();
         let target = self.side.target_minutes;
@@ -1738,19 +1954,25 @@ impl App {
         }
         x = time_r.right() + 12.0 * k;
 
-        let dur = if target > 0.0 { format!("of {}", fmt_time(target * 60.0)) } else { "Set duration".to_string() };
-        let g = p.layout_no_wrap(dur, FontId::proportional(18.0 * k), MUTED);
-        let dur_r = Rect::from_min_size(pos2(x, cy - g.size().y / 2.0), g.size());
-        let dur_hit = ui.interact(dur_r.expand(5.0), sid("duration"), Sense::click()).on_hover_text("Click to set the talk duration").on_hover_cursor(CursorIcon::PointingHand);
-        if dur_hit.hovered() {
-            p.rect_filled(dur_r.expand(5.0), 6.0, LEAF_SOFT);
+        if show_dur {
+            let dur = if target > 0.0 { format!("of {}", fmt_time(target * 60.0)) } else { "Set duration".to_string() };
+            let g = p.layout_no_wrap(dur, FontId::proportional(18.0 * k), MUTED);
+            let dur_r = Rect::from_min_size(pos2(x, cy - g.size().y / 2.0), g.size());
+            let dur_hit = ui.interact(dur_r.expand(5.0), sid("duration"), Sense::click()).on_hover_text("Click to set the talk duration").on_hover_cursor(CursorIcon::PointingHand);
+            if dur_hit.hovered() {
+                p.rect_filled(dur_r.expand(5.0), 6.0, LEAF_SOFT);
+            }
+            p.galley(dur_r.min, g, MUTED);
+            self.duration_rect = dur_r.expand(5.0);
+            if dur_hit.clicked() {
+                self.duration_open = !self.duration_open;
+            }
+            x = dur_r.right() + 16.0 * k;
+        } else {
+            // The duration pane, opened from the menu or its key, opens above the time instead.
+            self.duration_rect = time_r.expand(5.0);
+            x += 4.0 * k;
         }
-        p.galley(dur_r.min, g, MUTED);
-        self.duration_rect = dur_r.expand(5.0);
-        if dur_hit.clicked() {
-            self.duration_open = !self.duration_open;
-        }
-        x = dur_r.right() + 16.0 * k;
 
         let btn = (32.0 * s).clamp(26.0, 40.0);
         let buttons = Rect::from_min_size(pos2(x, cy - btn / 2.0), vec2(btn * 3.0 + 6.0, btn));
@@ -2355,6 +2577,18 @@ pub fn engine_combo(ui: &mut Ui, e: &mut Engine) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folded_note_shows_its_first_sentence_or_line() {
+        assert_eq!(note_start("Come back here. Then show the demo."), ("Come back here.".to_string(), true));
+        assert_eq!(note_start("First line\nSecond line"), ("First line".to_string(), true));
+        assert_eq!(note_start("Just this"), ("Just this".to_string(), false));
+        assert_eq!(note_start("  One sentence only.  "), ("One sentence only.".to_string(), false));
+        // 3.5 is a number, not the end of a sentence; Chinese and Arabic stops end one.
+        assert_eq!(note_start("It takes 3.5 seconds here"), ("It takes 3.5 seconds here".to_string(), false));
+        assert_eq!(note_start("先看这个。然后演示"), ("先看这个。".to_string(), true));
+        assert_eq!(note_start("كيف يتوسع؟ ثم المثال"), ("كيف يتوسع؟".to_string(), true));
+    }
 
     #[test]
     fn audience_slide_fits_fills_or_stretches() {

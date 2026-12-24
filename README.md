@@ -349,7 +349,10 @@ button or the cross closes it.
 ### Contents, analytics and settings
 
 - **Contents** (**T**) lists the talk's sections in colour, with bookmarks and questions; **Back to
-  where I was** returns to the previous position.
+  where I was** returns to the previous position. A bookmark or question mark can have a note of one or
+  more lines, offered just after the mark is added. In Contents it shows its first sentence under the
+  mark; a click shows it all or folds it, and a double-click or the note button changes it in a box that
+  scrolls and resizes from its corner. Marks and their notes are saved beside the PDF in `<name>.texora.json`.
 - **Analytics** (**Y**) times every rehearsal slide by slide, compares it with the previous run and
   exports CSV.
 - **Settings** covers text size, the LaTeX engine, required packages, video, notes, updates and every
@@ -577,7 +580,9 @@ projector; some players start paused.
 
 - A media9 clip set to `activate=pageopen` opens when its slide is shown while the audience window is
   open.
-- Keep a `\movie` file in the presentation's folder. Clips embedded by media9 are extracted by TeXora.
+- Keep a `\movie` file in the presentation's folder, or in a folder inside it. Only video, sound and GIF
+  files open (`.mp4`, `.m4v`, `.mov`, `.webm`, `.mkv`, `.avi`, `.flv`, `.mp3`, `.wav`, `.m4a`, `.gif`);
+  a path outside the presentation's folder is not followed. Clips embedded by media9 are extracted by TeXora.
 - `\movie[externalviewer]`, `\href{run:...}` and `\href{file:...}` links are not opened.
 - These clips do not play inside the slide; use `\includevideo` for that.
 

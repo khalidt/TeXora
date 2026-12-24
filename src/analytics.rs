@@ -122,6 +122,10 @@ pub struct Sidecar {
     pub bookmarks: BTreeSet<usize>,
     /// Slides where a question came up. These stay even if the timer never ran.
     pub questions: BTreeSet<usize>,
+    /// An optional note for a bookmark, by slide (from 0).
+    pub bookmark_notes: BTreeMap<usize, String>,
+    /// An optional note for a question mark, by slide (from 0): what was asked, say.
+    pub question_notes: BTreeMap<usize, String>,
     /// Colours picked for sections, by section title.
     pub section_colors: BTreeMap<String, [u8; 3]>,
     pub notes_mode: crate::deck::NotesMode,
@@ -250,6 +254,23 @@ mod tests {
         let back = Sidecar::load(&pdf);
         assert!(back.bookmarks.contains(&4) && back.questions.contains(&7));
         assert_eq!(back.section_colors["Approach"], [1, 2, 3]);
+    }
+
+    #[test]
+    fn notes_of_bookmarks_and_questions_are_kept() {
+        let pdf = std::env::temp_dir().join(format!("txp-mark-notes-{}.pdf", std::process::id()));
+        let mut side = Sidecar::default();
+        side.bookmarks.insert(2);
+        side.bookmark_notes.insert(2, "Come back after the demo".into());
+        side.questions.insert(5);
+        side.question_notes.insert(5, "كيف يتوسع؟ How does it scale?".into());
+        side.save(&pdf).unwrap();
+        let back = Sidecar::load(&pdf);
+        assert_eq!(back.bookmark_notes[&2], "Come back after the demo");
+        assert_eq!(back.question_notes[&5], "كيف يتوسع؟ How does it scale?");
+        // A file saved before notes existed still opens, with no notes.
+        let old: Sidecar = serde_json::from_str(r#"{"bookmarks":[1],"questions":[3]}"#).unwrap();
+        assert!(old.bookmarks.contains(&1) && old.bookmark_notes.is_empty() && old.question_notes.is_empty());
     }
 
     #[test]

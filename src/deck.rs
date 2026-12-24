@@ -103,7 +103,22 @@ pub fn build(doc: &DocInfo, mode: NotesMode, nav: &Nav, titles: &[String]) -> De
         deck.slides.push(Slide { page: i, region: slide_region, notes, label, frame: 0, step: 0 });
         i += stride;
     }
-    // Overlay groups: Beamer's own record when we have it, otherwise repeated page labels.
+    // Overlay groups: Beamer's own record when we have it, otherwise repeated page labels, but only
+    // when the later page still shows the earlier one's text: a step uncovers more of its slide, it
+    // does not replace it. Labels alone are not enough: with "show notes on second screen" Beamer
+    // repeats one label across different frames (1, 1, 1, 2, 2, 2…) and changes it between the steps
+    // of one frame, so for those side-by-side pages the text alone decides.
+    let text_of = |page: usize| match slide_region {
+        Region::Left => &doc.pages[page].text_left,
+        Region::Right => &doc.pages[page].text_right,
+        _ => &doc.pages[page].text_full,
+    };
+    let still_shows = |earlier: usize, later: usize| {
+        let before: std::collections::HashSet<&str> = text_of(earlier).split_whitespace().collect();
+        let after: std::collections::HashSet<&str> = text_of(later).split_whitespace().collect();
+        // A first step with no text (a picture alone) leaves the label to decide.
+        before.is_empty() || before.iter().filter(|w| after.contains(*w)).count() * 10 >= before.len() * 9
+    };
     let from_nav = !nav.frame_pages.is_empty() && stride == 1;
     let mut cur = 0;
     for k in 0..deck.slides.len() {
@@ -112,7 +127,7 @@ pub fn build(doc: &DocInfo, mode: NotesMode, nav: &Nav, titles: &[String]) -> De
             nav.frame_pages.iter().position(|(a, b)| page + 1 >= *a && page < *b).unwrap_or(cur)
         } else if k == 0 {
             0
-        } else if deck.slides[k - 1].label == deck.slides[k].label {
+        } else if (split || deck.slides[k - 1].label == deck.slides[k].label) && still_shows(deck.slides[k - 1].page, page) {
             cur
         } else {
             cur + 1
@@ -192,6 +207,26 @@ mod tests {
         assert_eq!(d.frames[1].first, 1);
         assert_eq!(d.frames[1].last, 3);
         assert!(d.slides[0].notes.is_none());
+    }
+
+    #[test]
+    fn a_repeated_label_on_a_different_slide_is_not_a_step() {
+        // As Beamer labels pages with "show notes on second screen": 1, 1, 1, 2, 2 for five frames,
+        // the last two of which are really steps of one slide.
+        let pages = [
+            ("1", "Video Guide Your Name"),
+            ("1", "What you need TeXora MP4"),
+            ("1", "One clip Click to play"),
+            ("2", "Steps First point"),
+            ("2", "Steps First point Second point"),
+        ];
+        let d = DocInfo {
+            pages: pages.iter().map(|(l, t)| PageInfo { width: 133.0, height: 100.0, label: Some(l.to_string()), text_full: t.to_string(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let b = build(&d, NotesMode::Auto, &Nav::default(), &[]);
+        assert_eq!(b.frames.len(), 4, "the title page is a slide of its own");
+        assert_eq!(b.slides.iter().map(|s| (s.frame, s.step)).collect::<Vec<_>>(), vec![(0, 0), (1, 0), (2, 0), (3, 0), (3, 1)]);
     }
 
     #[test]

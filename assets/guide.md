@@ -34,6 +34,7 @@ Each presentation has its own tab at the top, as in a browser. Switching keeps y
 
 - Press the bookmark button, or **M**, to bookmark the current slide. Press it again to remove it.
 - Press the question button, or **Q**, to mark a slide where someone asked something.
+- Each mark can have a note, of one line or several. Just after you add a mark, a small card above the timer offers one: type it and press **Enter** or **✓** (**Shift+Enter** starts a new line), or **✕** to skip. A long note scrolls inside the box; drag the box's lower right corner to make it bigger. After a click on the button you can type at once; after **M** or **Q** the keys keep changing slides, so click the card to write in it. Left empty, the card goes by itself. In **Contents**, each note shows its first sentence with "…" under its mark: click it to read it all, click again to fold it, and double-click it (or use the note button beside the mark) to change it.
 
 Marks show on the slide for you only, never for the audience, and bookmarks also show on the section line at the bottom. They are saved with the presentation. Open **Contents (T)** to see them all and jump to one. Each section has its own bookmark colour: click the coloured dot beside a section to change it.
 
@@ -97,7 +98,7 @@ Videos and GIFs can also play **inside the slide**. GIFs play by themselves; **M
 
 **Accessibility.** Give pictures `alt={...}` (or `artifact` for decoration) and videos `alt={...}` with `caption={...}`, `transcript={...}` or `transcriptfile=...`; wrap other moving content in `\AccFigure{description}{...}`. **Tools > Check accessibility** lists what screen readers still need, line by line with its WCAG criterion, and **Build tagged copy** makes a tagged copy (`name.acc.pdf`) without changing your file. Beamer slides get a tagged copy through the `ltx-talk` class (TeX Live 2026), without their theme and notes. The accessibility button (a person in a circle, beside Search, Analytics and Settings) opens the **WCAG checker**: it checks the open PDF, any PDF, and its LaTeX source against WCAG 2.2 and PDF/UA, lists what fails, what to check by hand and what passes, and goes to the page or the line of each issue.
 
-Video clips added with `\movie` (multimedia) or `\includemedia` (media9) show a play button on your screen. Click the clip to play it in your computer's video player; clips set to start by themselves open when their slide is shown while the audience window is open. Keep a `\movie` file in the same folder as the presentation.
+Video clips added with `\movie` (multimedia) or `\includemedia` (media9) show a play button on your screen. Click the clip to play it in your computer's video player; clips set to start by themselves open when their slide is shown while the audience window is open. Keep a `\movie` file in the same folder as the presentation, or in a folder inside it; only video, sound and GIF files are opened.
 
 ## AI assistant
 

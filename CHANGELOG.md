@@ -1,32 +1,87 @@
 # Changelog
 
+## 1.9.2
+
+### Added
+
+- **Notes for Bookmarks and Questions:** Bookmarks and marked questions can now include notes of one or more lines.
+- **Quick Note Editor:** After adding a bookmark or marking a question, a small note editor appears above the timer.
+  - Press **Enter** or click **✓** to save.
+  - Press **Shift+Enter** to insert a new line.
+  - Press **Esc** or click **✕** to close.
+  - Long notes scroll within the editor, which can be resized from its corner.
+- **Keyboard Interaction:** Clicking the bookmark or question button focuses the editor for typing. Pressing **M** or **Q** leaves the keyboard on the slides, so presenting is not interrupted.
+- **Notes in Contents:** Each note appears under its mark, shortened to its first sentence.
+  - Click to expand or collapse it.
+  - Double-click, or use the note button, to edit it.
+- **AI Context:** The AI assistant includes the notes of the current slide's marks.
+- Notes are saved with the presentation's other data in its `.texora.json` file.
+
+### Improved
+
+- **Messages:** Messages appear at the left, just above the timer, instead of covering it. In the teleprompter they appear above its controls.
+  - Each message stays visible for at least 4 seconds.
+  - A message that follows immediately (such as "Compiled" after saving a note) waits its turn instead of replacing the previous one.
+  - Note confirmations are shorter, for example "Note for slide 1 saved in talk.tex".
+- **Narrow Windows:** The timer and slide number row shrinks to fit when a sidebar is open in a small window. If space is still short, the duration label is hidden; **Present > Set Talk Duration** remains available.
+- **AI Sidebar in Short Windows:** The chat area shrinks first, keeping the question box and privacy line visible.
+
+### Fixed
+
+- **Drawings Saved Promptly:** Ink is saved one second after the last change, so a crash or power loss no longer loses drawings made since the presentation was opened. (#24)
+  - Covers drawing, highlighting, erasing, undo and clearing.
+  - Never saves in the middle of a stroke, and saves at once when another tab comes forward.
+- **Notes After a Frame:** A `\note` placed right after `\end{frame}`, including after the closing `}` of a surrounding group, is now recognized as that slide's note.
+  - The note editor shows it when editing starts.
+  - Saving updates it in place instead of adding a second `\note` inside the frame.
+- **Symbols in Notes:** `\textbackslash`, `\textasciitilde` and `\textasciicircum` followed by a space are read as `\`, `~` and `^`, and saved back unchanged.
+- **Slides in PDFs Without a `.nav` File:** Pages are now grouped into slides using their text as well as their page labels.
+  - PDFs made with "show notes on second screen" could show too few slides (5 instead of 12), join different slides as steps, and save notes to the wrong slide.
+- **Settings Saving:** Settings are saved in a single step, so a crash or full disk can no longer damage the file and reset all settings.
+
+### Security
+
+- **Movie Files in PDFs:** A `\movie` clip opens only if it is a video, audio or GIF file inside the presentation's folder or one of its subfolders. Previously, a PDF could point to any file, including a program or script, and open it when its slide was shown.
+- **Opening Clips on Windows:** Clips are opened directly through Windows instead of `cmd`, so characters such as `&` in a file name can no longer run another command.
+- Updated dependencies.
+
 ## 1.9.1
 
 ### Fixed
 
-- **Long File Names:** File names in tabs and in Recent Files on the Home page are shortened to fit, measured by their actual width, so long Chinese, Japanese or wide Latin names no longer run over the close button, the date or the edge of the list. Long folders keep the part nearest the file. (#21)
-- **Damaged or Unreadable Data:** A presentation's `.texora.json` or `.note.md` that cannot be read when it opens is no longer treated as empty and written over. A damaged file is kept under another name (for example `talk.texora.unreadable-1700000000.json`) before the first save, and a file that cannot be read stays as it is, with new changes saved in a copy beside it. A message says so. These files are now replaced in one step, so a crash or a full disk never leaves half a file. (#22)
+- **Long File Names:** File names in tabs and in Recent Files are shortened by their actual width. (#21)
+  - Long Chinese, Japanese or wide Latin names no longer overlap the close button, the date or the edge of the list.
+  - Long folder paths keep the part nearest the file.
+- **Damaged or Unreadable Data:** A `.texora.json` or `.note.md` file that cannot be read is no longer treated as empty and overwritten. (#22)
+  - A damaged file is kept under another name, such as `talk.texora.unreadable-1700000000.json`, before the first save.
+  - A file that cannot be read is left untouched, and new changes are saved to a copy beside it. A message explains what happened.
+  - These files are now replaced in a single step, so a crash or full disk never leaves a partial file.
 
 ## 1.9.0
 
 ### Added
 
-- **AI Assistant:** A sidebar opened from the toolbar button at the top right, the **A** shortcut or **View > AI Assistant**. It has the presentation's context: the text and notes of every slide, and the current slide, overlay step, view and elapsed time.
-- **AI Actions:** One-click **Explain Slide**, **Draft Notes**, **Simplify**, **Likely Questions**, **Weak Spots**, **Abstract** and **Improve Slide**, plus **Fix LaTeX Error** after a failed compile. Free-form questions are typed in the chat.
-- **AI Providers:** Claude Code, Codex CLI, Gemini CLI, Ollama (local and offline), and the Claude, OpenAI and Gemini APIs. Each provider has **Test** and **Use**, plus setup guidance when it is not installed. The Claude API can also receive an image of the current slide.
-- **AI Change Review:** Proposed notes and slide changes appear as review cards and are never saved without approval. Note cards offer **Replace Notes**, **Add Below**, **Edit First** and **Dismiss**. Slide cards show the removed and added lines and offer **Apply to Slide** (updates the source and rebuilds), **Edit First** (opens the change in the LaTeX Studio before saving) and **Dismiss**.
-- **Persistent Chats:** Chat history is kept per presentation, and the latest chat is restored when the presentation is reopened. **Chats** lists previous conversations by date to open or delete them; **+** starts a new one.
-- **AI Permissions:** **What the Assistant May Do** turns proposed notes, proposed slide changes and chat history on or off. All three are on by default.
-- **Request Transparency:** **See What Is Sent** shows the exact request for the next question: the instructions, slide text and notes, the current view and the conversation history.
-- **Offline Coach:** Presentation analysis with no account or internet connection. It reports speaking time against the set duration, slides without notes, lengthy notes and crowded slides, with a link to each slide.
-- **System Diagnostics:** **System Check** includes the AI connection. New command-line options: `--ai-test` checks the connection, and `--view assistant` starts with the sidebar open.
+- **AI Assistant:** A new sidebar, opened from the toolbar, the **A** shortcut or **View > AI Assistant**.
+  - It knows the text and notes of every slide, plus the current slide, overlay step, view and elapsed time.
+- **AI Actions:** One-click **Explain Slide**, **Draft Notes**, **Simplify**, **Likely Questions**, **Weak Spots**, **Abstract** and **Improve Slide**, plus **Fix LaTeX Error** after a failed compile. Any other question can be typed in the chat.
+- **AI Providers:** Claude Code, Codex CLI, Gemini CLI, Ollama (local and offline), and the Claude, OpenAI and Gemini APIs.
+  - Each provider has **Test** and **Use**, with setup guidance when it is not installed.
+  - The Claude API can also receive an image of the current slide.
+- **AI Change Review:** Proposed notes and slide changes appear as review cards and are never saved without approval.
+  - Note cards: **Replace Notes**, **Add Below**, **Edit First** and **Dismiss**.
+  - Slide cards show removed and added lines: **Apply to Slide** (updates the source and rebuilds), **Edit First** (opens the change in the LaTeX Studio) and **Dismiss**.
+- **Persistent Chats:** Chat history is kept per presentation, and the latest chat returns when the presentation is reopened. **Chats** lists earlier conversations to open or delete; **+** starts a new one.
+- **AI Permissions:** **What the Assistant May Do** turns proposed notes, proposed slide changes and chat history on or off. All are on by default.
+- **Request Transparency:** **See What Is Sent** shows the exact request for the next question: instructions, slide text and notes, the current view and the conversation.
+- **Offline Coach:** Presentation checks that need no account or internet: speaking time against the set duration, slides without notes, lengthy notes and crowded slides, each linked to its slide.
+- **System Diagnostics:** **System Check** includes the AI connection. New command-line options: `--ai-test` checks the connection, and `--view assistant` opens with the sidebar.
 
 ### Improved
 
-- **Notes Integration:** Notes from the assistant are saved like hand-written notes: in the frame's `\note{}` for `.tex` presentations, otherwise in the `.note.md` file. They then show in the Presenter View.
-- **Notes Editing:** Double-click the notes to edit them. Clicking outside the editor finishes editing and offers **Save**, **Don't Save** or **Keep Editing** when there are unsaved changes.
-- **Question Input:** The input grows with its content and returns to one line after sending. **Enter** sends and **Shift+Enter** inserts a new line.
-- **AI Sidebar Layout:** The chat has its own bordered panel, apart from the quick actions and the question input.
+- **Notes Integration:** Notes from the assistant are saved like hand-written notes, in the frame's `\note{}` for `.tex` presentations or in the `.note.md` file otherwise, so they appear in the Presenter View.
+- **Notes Editing:** Double-click the notes to edit them. Clicking outside the editor offers **Save**, **Don't Save** or **Keep Editing** when there are unsaved changes.
+- **Question Input:** The input grows with its content and returns to one line after sending. **Enter** sends; **Shift+Enter** inserts a new line.
+- **AI Sidebar Layout:** The chat has its own bordered panel, separate from the quick actions and the question input.
 - **Teleprompter:** Separator lines between slides' notes, and circular background and text colour selectors.
 
 ### Security

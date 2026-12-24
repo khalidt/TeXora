@@ -22,6 +22,81 @@ fn section(ui: &mut Ui, title: &str) {
     ui.label(strong(title, 14.5));
 }
 
+/// Under a bookmark or question in the Contents list: its note, or a box to write it in when it is
+/// being edited (`draft`). Folded, the note shows its first sentence (or line) and "…"; a click shows
+/// it all (kept in `open`) and folds it again; a double-click edits it. Enter or ✓ puts it in `keep`;
+/// Esc or ✕ stops editing.
+#[allow(clippy::too_many_arguments)]
+fn mark_note_line(
+    ui: &mut Ui,
+    question: bool,
+    f: usize,
+    note: Option<&str>,
+    draft: &mut Option<(bool, usize, String)>,
+    keep: &mut Option<(bool, usize, String)>,
+    open: &mut std::collections::HashSet<(bool, usize)>,
+    pending: &mut Option<((bool, usize), f64, bool)>,
+) {
+    let editing = matches!(draft, Some((q, g, _)) if *q == question && *g == f);
+    if editing {
+        let Some((_, _, text)) = draft.as_mut() else { return };
+        let mut done = None;
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            // From the right: ✕ and ✓ first (at the top), then the box takes exactly what is left, so
+            // the row never needs more room than the sidebar has (which would make the sidebar grow).
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if sized_button(ui, Icon::Close, false, "Cancel (Esc)", 24.0, 11.0).clicked() {
+                    done = Some(false);
+                }
+                if sized_button(ui, Icon::Check, false, "Save (Enter). Shift+Enter starts a new line.", 24.0, 13.0).clicked() {
+                    done = Some(true);
+                }
+                let id = crate::ui_present::sid("mark-note-edit").with((question, f));
+                let hint = if question { "What was asked?" } else { "Note for this bookmark" };
+                if crate::ui_present::plain_enter(ui, id) {
+                    done = Some(true);
+                }
+                // Four lines high at first, taller by its corner; a longer note scrolls inside the box.
+                let width = ui.available_width().max(60.0);
+                let edit = crate::ui_present::note_box(ui, text, id, hint, width, 4, false);
+                if !edit.has_focus() && !edit.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            });
+        });
+        match done {
+            Some(true) => *keep = Some((question, f, text.clone())),
+            Some(false) => *draft = None,
+            None => {}
+        }
+    } else if let Some(n) = note {
+        let key = (question, f);
+        let shown_all = open.contains(&key);
+        let (first, more) = crate::ui_present::note_start(n);
+        let text = if shown_all || !more { n.trim().to_string() } else { format!("{first} …") };
+        // Close under its slide's name.
+        ui.add_space(-6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            let label = Label::new(RichText::new(text).size(12.5).color(MUTED)).sense(Sense::click());
+            let label = if shown_all { label.wrap() } else { label.truncate() };
+            let tip = if more { "Click to show or hide the whole note. Double-click to change it." } else { "Double-click to change this note." };
+            let r = ui.add(label).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+            // A click folds or unfolds the note at once, and is remembered for a moment: if a second
+            // click follows soon enough, wherever it lands (the note may have changed size under the
+            // pointer), it makes a double-click on this note (see `bookmarks_tab`).
+            if r.clicked() {
+                let toggled = more || shown_all;
+                if toggled && !open.remove(&key) {
+                    open.insert(key);
+                }
+                *pending = Some((key, ui.input(|i| i.time), toggled));
+            }
+        });
+    }
+}
+
 impl App {
     pub fn left_sidebar(&mut self, ui: &mut Ui) {
         let Some(tab) = self.left else { return };
@@ -92,12 +167,41 @@ impl App {
             None => format!("Slide {}", f + 1),
         };
         let first_of = |f: usize| self.deck.frames.get(f).map(|x| x.first);
+        // A note being edited here, and one to keep once the list is drawn.
+        let mut draft = self.mark_edit.clone();
+        let mut open = std::mem::take(&mut self.mark_open);
+        // A click on a note is remembered for the double-click time. A second click in that time is
+        // the other half of a double-click on that note, wherever it lands: the note may have changed
+        // size under the pointer after the first click, so it could fall on another mark.
+        let now = ui.input(|i| i.time);
+        let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+        let mut pending = None;
+        let mut second = None;
+        if let Some((key, at, toggled)) = self.mark_click.take().filter(|p| now - p.1 <= delay) {
+            if ui.input(|i| i.pointer.any_click()) {
+                second = Some((key, toggled));
+            } else {
+                pending = Some((key, at, toggled));
+            }
+        }
+        if let Some((key, toggled)) = second {
+            // The first click's fold or unfold is undone, and the note opens for editing.
+            if toggled && !open.remove(&key) {
+                open.insert(key);
+            }
+        }
+        // Kept, so a second click that lands on another note does not fold or unfold that one.
+        let open_before = second.is_some().then(|| open.clone());
+        let mut keep: Option<(bool, usize, String)> = None;
+        let marks: Vec<usize> = self.side.bookmarks.iter().copied().collect();
+        let asks: Vec<usize> = self.side.questions.iter().copied().collect();
         ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             section(ui, "Bookmarks");
-            if self.side.bookmarks.is_empty() {
+            if marks.is_empty() {
                 ui.label(RichText::new("Press the bookmark button to mark the current slide.").size(13.0).color(MUTED));
             }
-            for f in self.side.bookmarks.iter().copied() {
+            for f in marks.iter().copied() {
+                let note = self.side.bookmark_notes.get(&f).cloned();
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
                     let [red, green, blue] = self.section_color(f);
@@ -106,26 +210,9 @@ impl App {
                         if sized_button(ui, Icon::Close, false, "Remove bookmark", 24.0, 11.0).clicked() {
                             drop_mark = Some(f);
                         }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if ui.add(Button::new(RichText::new(name(f)).size(13.5)).frame(false).truncate()).clicked() {
-                                go = first_of(f);
-                            }
-                        });
-                    });
-                });
-            }
-            ui.add_space(4.0);
-            section(ui, "Questions");
-            if self.side.questions.is_empty() {
-                ui.label(RichText::new("Press the question button when someone asks about a slide.").size(13.0).color(MUTED));
-            }
-            for f in self.side.questions.iter().copied() {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
-                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), Icon::Ask, WARN);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if sized_button(ui, Icon::Close, false, "Remove question mark", 24.0, 11.0).clicked() {
-                            drop_ask = Some(f);
+                        let tip = if note.is_some() { "Edit this bookmark's note" } else { "Add a note to this bookmark" };
+                        if sized_button(ui, Icon::Note, false, tip, 24.0, 12.0).clicked() {
+                            draft = Some((false, f, note.clone().unwrap_or_default()));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             if ui.add(Button::new(RichText::new(name(f)).size(13.5)).frame(false).truncate()).clicked() {
@@ -134,6 +221,34 @@ impl App {
                         });
                     });
                 });
+                mark_note_line(ui, false, f, note.as_deref(), &mut draft, &mut keep, &mut open, &mut pending);
+            }
+            ui.add_space(4.0);
+            section(ui, "Questions");
+            if asks.is_empty() {
+                ui.label(RichText::new("Press the question button when someone asks about a slide.").size(13.0).color(MUTED));
+            }
+            for f in asks.iter().copied() {
+                let note = self.side.question_notes.get(&f).cloned();
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), Icon::Ask, WARN);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if sized_button(ui, Icon::Close, false, "Remove question mark", 24.0, 11.0).clicked() {
+                            drop_ask = Some(f);
+                        }
+                        let tip = if note.is_some() { "Edit this question's note" } else { "Add a note: what was asked" };
+                        if sized_button(ui, Icon::Note, false, tip, 24.0, 12.0).clicked() {
+                            draft = Some((true, f, note.clone().unwrap_or_default()));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            if ui.add(Button::new(RichText::new(name(f)).size(13.5)).frame(false).truncate()).clicked() {
+                                go = first_of(f);
+                            }
+                        });
+                    });
+                });
+                mark_note_line(ui, true, f, note.as_deref(), &mut draft, &mut keep, &mut open, &mut pending);
             }
             ui.add_space(4.0);
             ui.separator();
@@ -181,16 +296,36 @@ impl App {
                 }
             }
         });
+        if let Some(((question, f), _)) = second {
+            // Whatever the second click reached does nothing: it belongs to the double-click.
+            (go, back, drop_mark, drop_ask, recolor, pending) = (None, false, None, None, None, None);
+            if let Some(o) = open_before {
+                open = o;
+            }
+            let notes = if question { &self.side.question_notes } else { &self.side.bookmark_notes };
+            if let Some(n) = notes.get(&f) {
+                draft = Some((question, f, n.clone()));
+            }
+        }
         if back {
             let c = ui.ctx().clone();
             self.run(Action::Back, &c);
         }
+        self.mark_edit = draft;
+        self.mark_click = pending;
+        self.mark_open = open;
+        if let Some((question, f, text)) = keep {
+            self.mark_edit = None;
+            self.set_mark_note(question, f, &text);
+        }
         let changed = drop_mark.is_some() || drop_ask.is_some() || recolor.is_some();
         if let Some(f) = drop_mark {
             self.side.bookmarks.remove(&f);
+            self.side.bookmark_notes.remove(&f);
         }
         if let Some(f) = drop_ask {
             self.side.questions.remove(&f);
+            self.side.question_notes.remove(&f);
             self.session.questions.retain(|q| *q != f);
         }
         if let Some((title, c)) = recolor {
@@ -671,7 +806,8 @@ impl App {
             chat = chat.vertical_scroll_offset(1.0e9);
         }
         let turns = self.ai.turns.clone();
-        let chat_height = (ui.available_height() - reserve).max(90.0);
+        // In a short window the chat gives way first, so the question box and the line under it stay visible.
+        let chat_height = (ui.available_height() - reserve).max(36.0);
         // The chat sits in a panel of its own, white with a border, so it stands apart from the quick
         // buttons above and the question box below.
         Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(214, 212, 206))).corner_radius(10).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {

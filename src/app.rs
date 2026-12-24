@@ -57,6 +57,18 @@ pub enum View {
     Studio,
 }
 
+/// The card shown just after a bookmark or question mark is added, offering an optional note.
+#[derive(Clone, Debug)]
+pub struct MarkNote {
+    pub question: bool,
+    pub frame: usize,
+    pub text: String,
+    pub since: Instant,
+    /// Take the keyboard at once: added with a click, so typing is expected. Added with a key during
+    /// a talk, the next keys still change slides.
+    pub focus: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LeftTab {
     Bookmarks,
@@ -280,8 +292,28 @@ pub struct App {
     pub note_orig: Option<String>,
     /// Asking whether to save a changed note, after a click outside the note editor.
     pub note_confirm: bool,
+    /// The card offering a note for a bookmark or question mark just added.
+    pub mark_note: Option<MarkNote>,
+    /// A bookmark's or question's note being edited in the Contents sidebar: (question?, slide, text).
+    pub mark_edit: Option<(bool, usize, String)>,
+    /// Mark notes shown whole in the Contents sidebar, instead of only their first sentence.
+    pub mark_open: std::collections::HashSet<(bool, usize)>,
+    /// The last click on a mark's note, for the double-click time: (which note, when, whether it
+    /// folded or unfolded it). A second click in that time makes a double-click on that note.
+    pub mark_click: Option<((bool, usize), f64, bool)>,
+    /// True while an action runs from a click (a button or menu), not a key.
+    pub by_click: bool,
     pub status: String,
     pub status_seen: (String, Instant),
+    /// The message on screen and since when; each one stays at least a few seconds, and newer ones
+    /// wait in `status_waiting` meanwhile.
+    pub status_on: Option<(String, Instant)>,
+    pub status_waiting: std::collections::VecDeque<String>,
+    /// Where the timer row starts this frame (its left and top), so messages sit just above it.
+    pub timer_anchor: Option<egui::Pos2>,
+    /// Set by a view with controls of its own just above the timer row (the teleprompter's bar):
+    /// messages go above this height instead.
+    pub message_ceiling: Option<f32>,
     pub engine_error: Option<String>,
 
     pub cache: HashMap<(usize, Region), Vec<(u32, TextureHandle, u64)>>,
@@ -518,8 +550,17 @@ impl App {
             note_focus: false,
             note_orig: None,
             note_confirm: false,
+            mark_note: None,
+            mark_edit: None,
+            mark_open: Default::default(),
+            mark_click: None,
+            by_click: false,
             status: String::new(),
             status_seen: (String::new(), Instant::now()),
+            status_on: None,
+            status_waiting: Default::default(),
+            timer_anchor: None,
+            message_ceiling: None,
             engine_error: None,
             cache: HashMap::new(),
             pending: HashSet::new(),
@@ -983,7 +1024,7 @@ impl App {
             // since saving checks the source's notes and would take it back.)
             self.note_pending.insert(f, text);
             if !self.status.starts_with("Could not") {
-                self.status = format!("Notes for slide {} saved in {file}, in the slide's \\note. The slides rebuild in the background.", f + 1);
+                self.status = format!("Note for slide {} saved in {file}", f + 1);
                 self.start_compile();
             }
             return;
@@ -997,7 +1038,7 @@ impl App {
         self.save_notes();
         if !self.status.starts_with("Could not") {
             let file = self.deck_path.as_ref().and_then(|p| notes::notes_file(p).file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
-            self.status = format!("Notes for slide {} saved in {file}, beside the presentation.", f + 1);
+            self.status = format!("Note for slide {} saved in {file}", f + 1);
         }
     }
 
@@ -1292,6 +1333,9 @@ impl App {
         if let Some(t) = self.ink_dirty.filter(|_| self.stroke.is_none()) {
             if t.elapsed().as_secs_f32() > 1.0 {
                 self.save_side();
+            } else {
+                // TeXora draws only when something happens; it wakes up to save when the second is up.
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.05 - t.elapsed().as_secs_f32()));
             }
         }
 
@@ -2121,6 +2165,11 @@ impl App {
             self.about_open = false;
         } else if self.update_open {
             self.update_open = false;
+        } else if self.mark_note.is_some() {
+            // Esc closes the note card without keeping what was typed.
+            self.mark_note = None;
+        } else if self.mark_edit.is_some() {
+            self.mark_edit = None;
         } else if self.note_draft.is_some() {
             self.note_draft = None;
         } else if self.duration_open {
@@ -2313,9 +2362,15 @@ impl App {
         }
         if self.side.bookmarks.contains(&frame) {
             s += "The speaker has bookmarked this slide.\n";
+            if let Some(n) = self.side.bookmark_notes.get(&frame) {
+                s += &format!("The bookmark's note: {n}\n");
+            }
         }
         if self.side.questions.contains(&frame) {
             s += "A question from the audience was marked on this slide.\n";
+            if let Some(n) = self.side.question_notes.get(&frame) {
+                s += &format!("The speaker's note about the question: {n}\n");
+            }
         }
         if let Some(f) = self.frozen {
             let shown = self.deck.slides.get(f).map(|x| x.frame + 1).unwrap_or(0);
