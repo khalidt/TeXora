@@ -86,6 +86,11 @@ pub fn one_line(p: &Painter, text: &str, font: FontId, color: Color32, width: f3
     p.layout_job(job)
 }
 
+/// Tabs get no narrower than this, so that a part of their names stays readable.
+const MIN_TAB: f32 = 130.0;
+/// Where the tab bar remembers which tab it last scrolled to.
+const TAB_IN_FRONT: &str = "tab-in-front";
+
 impl App {
     fn tip(&self, a: Action) -> String {
         match self.st.keys.iter().find(|(x, _)| *x == a).and_then(|(_, k)| k.first()) {
@@ -141,8 +146,17 @@ impl App {
                 ui.add_space(8.0);
 
                 // Room left for the tabs: the buttons on the right and the version at the end.
-                let room = (ui.available_width() - 8.0 * 32.0 - 100.0).max(120.0);
-                self.tab_strip(ui, room);
+                let room = (ui.available_width() - 8.0 * 33.0 - 130.0).max(MIN_TAB);
+                // Tabs that do not fit scroll sideways, with the wheel of any mouse too, and a list has them all.
+                let crowded = self.tabs.len() as f32 * (MIN_TAB + ui.spacing().item_spacing.x) > room;
+                let room = if crowded { (room - 29.0).max(MIN_TAB) } else { room };
+                ui.style_mut().always_scroll_the_only_direction = true;
+                ScrollArea::horizontal().id_salt("tabs").max_width(room).auto_shrink([true, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    ui.horizontal_centered(|ui| self.tab_strip(ui, room));
+                });
+                if crowded {
+                    self.tab_list(ui);
+                }
                 if sized_button(ui, Icon::Plus, false, "Go to Home", 28.0, 14.0).clicked() {
                     self.go_home();
                 }
@@ -175,9 +189,39 @@ impl App {
         });
     }
 
+    /// A button that lists every tab, for when they do not all fit.
+    fn tab_list(&mut self, ui: &mut Ui) {
+        let button = sized_button(ui, Icon::Down, false, "All tabs", 28.0, 14.0);
+        let mut pick = None;
+        Popup::menu(&button).show(|ui| {
+            ui.set_max_width(360.0);
+            ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.7).show(ui, |ui| {
+                for i in 0..self.tabs.len() {
+                    if ui.add(Button::selectable(i == self.active, self.tab_title(i)).truncate()).clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(i) = pick {
+            // Also when it is in front already, but scrolled out of sight.
+            ui.data_mut(|d| d.remove::<(u64, usize)>(sid(TAB_IN_FRONT)));
+            self.activate(i);
+            ui.close();
+        }
+    }
+
     fn tab_strip(&mut self, ui: &mut Ui, room: f32) {
         let n = self.tabs.len().max(1);
-        let width = (room / n as f32).clamp(76.0, 200.0);
+        let width = (room / n as f32 - ui.spacing().item_spacing.x).clamp(MIN_TAB, 200.0);
+        // Another tab came to the front, or one opened or closed: the one in front scrolls into view.
+        let now = (self.active_id(), n);
+        let key = sid(TAB_IN_FRONT);
+        let moved = ui.data_mut(|d| {
+            let before = d.get_temp(key);
+            d.insert_temp(key, now);
+            before != Some(now)
+        });
         let mut pick = None;
         for i in 0..self.tabs.len() {
             let id = self.tabs[i].id;
@@ -187,6 +231,9 @@ impl App {
             let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
             let shape = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
             let cell = Rect::from_min_max(rect.min + vec2(1.0, 2.0), pos2(rect.right() - 1.0, ui.max_rect().bottom()));
+            if here && moved {
+                ui.scroll_to_rect(rect, None);
+            }
             if here {
                 ui.painter().rect_filled(cell, shape, SURFACE);
             } else if resp.hovered() {
