@@ -205,6 +205,30 @@ pub fn fit(r: Rect, aspect: f32, top: bool) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
+/// Where an enlarged slide is shown: `fitted`, the place of the whole slide in `area`, grown into the
+/// room beside or below it. An upright page in a wide area would otherwise stay in its narrow strip.
+pub fn grown(area: Rect, fitted: Rect, zoom: Option<[f32; 4]>) -> Rect {
+    let Some(z) = zoom else { return fitted };
+    let level = 1.0 / (z[2] - z[0]);
+    let size = (fitted.size() * level).min(area.size()).max(fitted.size());
+    let min = fitted.center() - size / 2.0;
+    let last = area.max - size;
+    Rect::from_min_size(pos2(min.x.min(last.x).max(area.left()), min.y.min(last.y).max(area.top())), size)
+}
+
+/// The part of a slide shown in `rect`: the zoomed part, with as much around it as a rectangle of
+/// another shape than the slide's (see `grown`) has room for.
+fn seen(rect: Rect, aspect: f32, zoom: Option<[f32; 4]>) -> Rect {
+    let z = uv_rect(zoom);
+    if zoom.is_none() {
+        return z;
+    }
+    let k = rect.width() / rect.height() / aspect;
+    let size = (z.size() * vec2(k.max(1.0), (1.0 / k).max(1.0))).min(Vec2::splat(1.0));
+    let min = z.center() - size / 2.0;
+    Rect::from_min_size(pos2(min.x.clamp(0.0, 1.0 - size.x), min.y.clamp(0.0, 1.0 - size.y)), size)
+}
+
 fn uv_rect(z: Option<[f32; 4]>) -> Rect {
     match z {
         Some(u) => Rect::from_min_max(pos2(u[0], u[1]), pos2(u[2], u[3])),
@@ -380,7 +404,7 @@ impl App {
             ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(235, 235, 233));
             return;
         };
-        let uv = if idx == self.live() { uv_rect(self.zoom) } else { uv_rect(None) };
+        let uv = if idx == self.live() { self.live_uv(rect) } else { uv_rect(None) };
         self.paint_page(ui, rect, s.page, s.region, uv);
         self.paint_animations(ui, rect, s.page, s.region, uv);
         self.paint_videos(ui, rect, idx, uv);
@@ -441,7 +465,7 @@ impl App {
     /// A play badge on each clip of the live slide, on the speaker's screen only.
     fn media_badges(&mut self, ui: &mut Ui, rect: Rect, idx: usize) {
         let Some(s) = self.deck.slides.get(idx).cloned() else { return };
-        for (clip, r) in self.media_rects(rect, s.page, s.region, uv_rect(self.zoom)) {
+        for (clip, r) in self.media_rects(rect, s.page, s.region, self.live_uv(rect)) {
             let p = ui.painter().with_clip_rect(rect);
             p.rect_stroke(r, 4.0, Stroke::new(1.5, LEAF), StrokeKind::Outside);
             let d = (r.height().min(r.width()) * 0.35).clamp(18.0, 44.0);
@@ -480,7 +504,7 @@ impl App {
     /// Play, pause and step buttons under each animation of the live slide, on the speaker's screen.
     fn animation_controls(&mut self, ui: &mut Ui, rect: Rect, idx: usize) {
         let Some(s) = self.deck.slides.get(idx).cloned() else { return };
-        let uv = uv_rect(self.zoom);
+        let uv = self.live_uv(rect);
         for (i, r) in self.animation_rects(rect, s.page, s.region, uv) {
             let Some(a) = self.doc.as_ref().and_then(|d| d.pages.get(s.page)).and_then(|p| p.animations.get(i)).cloned() else { continue };
             let frames = a.frames;
@@ -536,7 +560,7 @@ impl App {
 
     /// Pointer behaviour over the live slide: drawing tools, laser, zoom, links and citation peeks.
     pub fn slide_input(&mut self, ui: &mut Ui, rect: Rect, idx: usize, id: &str) {
-        let uv = uv_rect(self.zoom);
+        let uv = self.live_uv(rect);
         let resp = ui.interact(rect, sid(id), Sense::click_and_drag());
         // The animation buttons come after the slide's own area, so they sit on top of it and get
         // their clicks; made first, the slide took every click and the buttons did nothing.
@@ -549,7 +573,7 @@ impl App {
         let Some(pos) = pos else { return };
         let p = to_slide(rect, uv, pos);
         if idx == self.live() {
-            self.zoom_input(ui, p);
+            self.zoom_input(ui, p, uv);
         }
         // While the audience is frozen on another slide, ink would land there, so tools rest.
         let tool = if idx == self.live() { self.tool } else { Tool::Pointer };
@@ -617,6 +641,7 @@ impl App {
                 if self.zoom.is_some() && idx == self.live() {
                     if resp.dragged() {
                         let d = resp.drag_delta();
+                        self.centre_zoom(uv);
                         self.zoom_pan([-d.x / rect.width() * uv.width(), -d.y / rect.height() * uv.height()]);
                         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     } else {
@@ -671,11 +696,44 @@ impl App {
         }
     }
 
+    /// The part of the live slide shown in `rect`.
+    pub fn live_uv(&self, rect: Rect) -> Rect {
+        // The audience's screen can stretch the slide to another shape.
+        if self.painting_audience && self.st.audience_fit == crate::settings::AudienceFit::Stretch {
+            return uv_rect(self.zoom);
+        }
+        seen(rect, self.deck.aspect.max(0.1), self.zoom)
+    }
+
+    /// The slide's shape as far as the width of its column goes. The column of an upright page, such as
+    /// a paper's, is narrow and gets wider as the page is enlarged, unless its divider has been moved.
+    fn column_aspect(&self) -> f32 {
+        let a = self.deck.aspect.max(0.1);
+        if a < 1.0 { a * self.zoom_level() } else { a }
+    }
+
+    /// The place of the current slide in `area`, on the presenter's screen.
+    fn stage_rect(&self, area: Rect, top: bool) -> Rect {
+        let r = fit(area, self.deck.aspect.max(0.1), top);
+        // Only the live slide is enlarged, and the black and white screens are not.
+        if self.screen == Screen::Live && self.cur == self.live() { grown(area, r, self.zoom) } else { r }
+    }
+
+    /// Puts the zoomed part in the middle of what is seen before it moves. At an edge of the slide it
+    /// can lie to one side, and a drag back would first do nothing.
+    pub fn centre_zoom(&mut self, uv: Rect) {
+        if let Some(z) = &mut self.zoom {
+            let (half, c) = ((z[2] - z[0]) / 2.0, uv.center());
+            *z = [c.x - half, c.y - half, c.x + half, c.y + half];
+        }
+    }
+
     /// Mouse wheel, and pinch on a trackpad, zoom around the pointer.
-    pub fn zoom_input(&mut self, ui: &Ui, at: [f32; 2]) {
+    pub fn zoom_input(&mut self, ui: &Ui, at: [f32; 2], uv: Rect) {
         let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
         let factor = (wheel * 0.004).exp() * pinch;
         if (factor - 1.0).abs() > 0.0005 {
+            self.centre_zoom(uv);
             self.zoom_by(factor, at);
             ui.ctx().request_repaint();
         }
@@ -752,11 +810,11 @@ impl App {
         let stored = if large { self.st.layout.large_col } else { self.st.layout.presenter_col };
         let split = stored.unwrap_or_else(|| {
             if large {
-                auto_col(inner_w, body_bottom - body_top - nav_h, aspect, gap + tools_w)
+                auto_col(inner_w, body_bottom - body_top - nav_h, self.column_aspect(), gap + tools_w)
             } else {
                 // The slide column needs the width of the current and next slide stacked; the notes
                 // page gets what its height needs and the slides take the rest.
-                let slide_w = ((body_bottom - body_top - 10.0 * k - gap) / 2.0 - 14.0 * k - 34.0) * aspect + 28.0;
+                let slide_w = ((body_bottom - body_top - 10.0 * k - gap) / 2.0 - 14.0 * k - 34.0) * self.column_aspect() + 28.0;
                 let notes_h = body_bottom - nav_h - body_top - 14.0 * k - 30.0;
                 presenter_auto_col(inner_w, notes_h, self.notes_page_aspect(), slide_w, gap)
             }
@@ -798,7 +856,7 @@ impl App {
         let cur = self.cur;
         if large {
             let area = Rect::from_min_max(main.min + vec2(tools_w, 0.0), main.max);
-            let r = fit(area, aspect, true);
+            let r = self.stage_rect(area, true);
             self.paint_stage(ui, r);
             p.rect_stroke(r, 4.0, Stroke::new(1.0, CARD_LINE), StrokeKind::Outside);
             self.slide_input(ui, r, cur, "big-slide");
@@ -808,7 +866,7 @@ impl App {
         } else {
             let notes_label = card(&p, main, "Notes", label);
             self.notes_panel(ui, Rect::from_min_max(main.min + vec2(4.0, notes_label), main.max - vec2(4.0, 6.0)), s);
-            let r = fit(Rect::from_min_max(top_box.min + vec2(14.0, top_label), top_box.max - vec2(14.0, 12.0)), aspect, false);
+            let r = self.stage_rect(Rect::from_min_max(top_box.min + vec2(14.0, top_label), top_box.max - vec2(14.0, 12.0)), false);
             self.paint_stage(ui, r);
             p.rect_stroke(r, 2.0, Stroke::new(1.0, CARD_LINE), StrokeKind::Outside);
             self.slide_input(ui, r, cur, "small-slide");
@@ -872,7 +930,7 @@ impl App {
         let next_box = Rect::from_min_max(pos2(col.left(), mid + gap / 2.0), col.max);
         let cur_label = card(&p, top_box, "Current slide", label);
         let next_label = card(&p, next_box, "Next slide", label);
-        let r = fit(Rect::from_min_max(top_box.min + vec2(14.0, cur_label), top_box.max - vec2(14.0, 12.0)), aspect, false);
+        let r = self.stage_rect(Rect::from_min_max(top_box.min + vec2(14.0, cur_label), top_box.max - vec2(14.0, 12.0)), false);
         self.paint_stage(ui, r);
         p.rect_stroke(r, 2.0, Stroke::new(1.0, CARD_LINE), StrokeKind::Outside);
         let cur = self.cur;
@@ -2103,14 +2161,14 @@ impl App {
         let body = Rect::from_min_max(pos2(full.left() + pad, head.bottom() + 12.0 * k), pos2(full.right() - pad, full.bottom() - bottom - 10.0 * k));
         let aspect = self.deck.aspect.max(0.1);
         let nav_h = (52.0 * s).clamp(42.0, 66.0);
-        let col = self.st.layout.split_col.unwrap_or_else(|| auto_col(body.width(), body.height() - 50.0 - nav_h, aspect, 28.0));
+        let col = self.st.layout.split_col.unwrap_or_else(|| auto_col(body.width(), body.height() - 50.0 - nav_h, self.column_aspect(), 28.0));
         let x = body.left() + body.width() * col;
         let left = Rect::from_min_max(body.min, pos2(x - 7.0, body.bottom() - nav_h));
         let right = Rect::from_min_max(pos2(x + 7.0, body.top()), body.max);
         let label = 14.0 * k;
         let p = ui.painter().clone();
         let top = card(&p, left, "Audience view", label);
-        let slide = fit(Rect::from_min_max(left.min + vec2(14.0, top), left.max - vec2(14.0, 12.0)), aspect, false);
+        let slide = self.stage_rect(Rect::from_min_max(left.min + vec2(14.0, top), left.max - vec2(14.0, 12.0)), false);
         let cur = self.cur;
         self.paint_stage(ui, slide);
         p.rect_stroke(slide, 2.0, Stroke::new(1.0, CARD_LINE), StrokeKind::Outside);
@@ -2220,7 +2278,9 @@ impl App {
                 self.slide_input(ui, r, idx, "audience-board");
             }
             Screen::Live => {
-                let r = audience_rect(full, self.deck.aspect, self.st.audience_fit);
+                let how = self.st.audience_fit;
+                let r = audience_rect(full, self.deck.aspect, how);
+                let r = if how == crate::settings::AudienceFit::Fit { grown(full, r, self.zoom) } else { r };
                 self.paint_slide(ui, r, idx);
                 // On a single screen the fullscreen slide is the only place to point and draw.
                 self.slide_input(ui, r, idx, "audience-slide");
@@ -2669,6 +2729,33 @@ mod tests {
         let double = Handle { delta: Vec2::ZERO, double: true, done: false };
         assert!(double.apply(&mut slot, 0.5, 0.0));
         assert_eq!(slot, None);
+    }
+
+    #[test]
+    fn an_enlarged_page_grows_into_the_room_beside_it() {
+        let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(800.0, 400.0));
+        let aspect = 0.7;
+        let page = fit(area, aspect, false);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert_eq!(grown(area, page, None), page);
+        assert_eq!(seen(page, aspect, None), uv_rect(None));
+        for (zoom, at) in [(1.2, [0.5, 0.5]), (2.0, [0.1, 0.9]), (5.0, [0.95, 0.2])] {
+            let z = zoomed(None, zoom, at);
+            let r = grown(area, page, z);
+            let uv = seen(r, aspect, z);
+            assert!(area.expand(0.01).contains_rect(r), "{r:?}");
+            assert!(near(r.height(), 400.0) && near(r.width(), (280.0 * zoom).min(800.0)), "{r:?}");
+            // Nothing is stretched, the level is the one asked for, and it stays on the page.
+            assert!(near(r.width() / uv.width(), 280.0 * zoom) && near(r.height() / uv.height(), 400.0 * zoom), "{uv:?}");
+            assert!(uv_rect(None).expand(0.001).contains_rect(uv) && uv.expand(0.001).contains_rect(uv_rect(z)));
+        }
+        // A wide slide in a tall area grows downwards; one of the area's own shape stays as it is.
+        let tall = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 600.0));
+        let r = grown(tall, fit(tall, 1.5, true), zoomed(None, 2.0, [0.5, 0.5]));
+        assert_eq!((r.min, r.size()), (Pos2::ZERO, vec2(300.0, 400.0)));
+        let z = zoomed(None, 3.0, [0.2, 0.2]);
+        assert_eq!(grown(area, fit(area, 2.0, false), z), area);
+        assert!(near(seen(area, 2.0, z).width(), 1.0 / 3.0));
     }
 
     #[test]
