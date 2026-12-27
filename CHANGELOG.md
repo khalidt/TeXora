@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.3
+
+### Fixed
+
+- **Crowded Tabs:** With many files open, tabs no longer run under the buttons at the right of the title row. (#27)
+  - Tabs keep a readable width and scroll sideways; the mouse wheel scrolls them too.
+  - The tab in front scrolls into view when it changes, or when a tab opens or closes.
+  - When not all tabs fit, a list button beside **+** shows every open file.
+- **Zooming Upright Pages:** A zoomed page grows into the free space beside or below it instead of staying in its original area. (#28)
+  - Upright PDFs, such as papers and handouts, are no longer cut off on both sides while the space beside them stays empty.
+  - Applies to the presenter views, the LaTeX Studio preview and the audience screen when it is set to Fit.
+  - The column of an upright page widens as it is enlarged, unless its divider has been moved.
+  - Pages at 100% look the same as before, and the pen, laser, links and clips follow the part that is shown.
+
 ## 1.9.2
 
 ### Added
