@@ -764,10 +764,9 @@ impl App {
         ui.painter().rect_filled(notes, 0.0, Color32::from_rgb(228, 228, 228));
         ui.painter().rect_stroke(notes, 0.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         self.notes_panel(ui, notes, (notes.width() / 1000.0).clamp(0.5, 1.1));
-        let full = match self.zoom {
-            Some(z) => Rect::from_min_max(pos2(z[0], z[1]), pos2(z[2], z[3])),
-            None => Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-        };
+        // With the notes below it, an enlarged slide has the panel's whole width.
+        let r = if notes.top() >= r.bottom() { crate::ui_present::grown(Rect::from_x_y_ranges(area.x_range(), r.y_range()), r, self.zoom) } else { r };
+        let full = self.live_uv(r);
         self.paint_page(ui, r, sl.page, sl.region, full);
         ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, LINE), StrokeKind::Outside);
         if let Some((i, pos, at)) = self.sync_mark {
@@ -782,10 +781,11 @@ impl App {
         }
         let resp = ui.interact(r, sid("studio-slide"), Sense::click_and_drag());
         if let Some(p) = resp.hover_pos() {
-            self.zoom_input(ui, to_slide(r, full, p));
+            self.zoom_input(ui, to_slide(r, full, p), full);
         }
         if self.zoom.is_some() && resp.dragged() {
             let d = resp.drag_delta();
+            self.centre_zoom(full);
             self.zoom_pan([-d.x / r.width() * full.width(), -d.y / r.height() * full.height()]);
         }
         if resp.double_clicked() || (resp.clicked() && ui.input(|i| i.modifiers.command)) {
