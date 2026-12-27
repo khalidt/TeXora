@@ -296,7 +296,17 @@ fn rasterize(r: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGlyph> {
         Some(Language::Japanese) => "ja",
         None => &LANGUAGES.first,
     };
-    unsafe { draw(r.cluster, weight, r.font_size_px as f64, language) }
+    let size = r.font_size_px as f64;
+    let mut letter = unsafe { draw(r.cluster, weight, size, language) }?;
+    // The fonts of the languages differ a little in width. A cursor is placed by the usual language's
+    // letters, so the others take the same room.
+    if language != LANGUAGES.first {
+        if let Some(usual) = unsafe { draw(r.cluster, weight, size, &LANGUAGES.first) } {
+            letter.bitmap.offset_px.x += (usual.advance_px - letter.advance_px) / 2.0;
+            letter.advance_px = usual.advance_px;
+        }
+    }
+    Some(letter)
 }
 
 struct Languages {
@@ -599,6 +609,15 @@ mod tests {
                 let f = shapes(texts, usual);
                 assert!(f.len() == 2 && f[0] != f[1], "{usual:?} {texts:?} {f:?}");
             }
+            // Every language gives a letter the same room, or a cursor would stand beside its place.
+            let widths: Vec<f32> = [None, Some(Language::Simplified), Some(Language::Traditional), Some(Language::Japanese)]
+                .iter()
+                .map(|l| {
+                    let family = l.map_or(FontFamily::Proportional, |l| l.family(&FontFamily::Proportional));
+                    ctx.fonts_mut(|f| f.layout_no_wrap("直接，角。".repeat(20), FontId::new(20.0, family), Color32::BLACK).size().x)
+                })
+                .collect();
+            assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.5), "{widths:?}");
             // A line that does not tell follows the one beside it.
             let f = shapes(&["直线与际", "です直", "直"], usual);
             assert!(f[1] == f[2] && f[0] != f[1], "{usual:?} {f:?}");
