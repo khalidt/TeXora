@@ -18,10 +18,10 @@ pub fn install(ctx: &Context) {
     ctx.on_end_pass("texora::letters", Arc::new(|ui| part_languages(ui.ctx())));
 }
 
-/// Gives every font family a twin for Chinese and one for Japanese. They have the same fonts.
+/// Gives every font family a twin for each language. They have the same fonts.
 pub fn add_families(fonts: &mut FontDefinitions) {
     for (family, list) in fonts.families.clone() {
-        for l in [Language::Chinese, Language::Japanese] {
+        for l in Language::ALL {
             fonts.families.insert(l.family(&family), list.clone());
         }
     }
@@ -29,14 +29,18 @@ pub fn add_families(fonts: &mut FontDefinitions) {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Language {
-    Chinese,
+    Simplified,
+    Traditional,
     Japanese,
 }
 
 impl Language {
+    const ALL: [Language; 3] = [Language::Simplified, Language::Traditional, Language::Japanese];
+
     fn prefix(self) -> &'static str {
         match self {
-            Language::Chinese => "zh/",
+            Language::Simplified => "hans/",
+            Language::Traditional => "hant/",
             Language::Japanese => "ja/",
         }
     }
@@ -47,7 +51,7 @@ impl Language {
 
     /// The language a font family names, with the rest of its name.
     fn split(family: &str) -> (Option<Language>, &str) {
-        for l in [Language::Chinese, Language::Japanese] {
+        for l in Language::ALL {
             if let Some(rest) = family.strip_prefix(l.prefix()) {
                 return (Some(l), rest);
             }
@@ -60,7 +64,9 @@ impl Language {
 #[derive(Clone, Copy, PartialEq)]
 enum Letter {
     Only(Language),
-    /// Both languages write with it.
+    /// Both kinds of Chinese write with it, and Japanese does not.
+    Chinese,
+    /// Chinese and Japanese write with it.
     Shared,
     Other,
 }
@@ -71,19 +77,23 @@ fn letter(c: char) -> Letter {
         '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}' => {
             // Asked for every letter in every frame, so the answers are kept: 0 for not asked yet.
             static KNOWN: [AtomicU8; 0x40000] = [const { AtomicU8::new(0) }; 0x40000];
-            let kinds = [Letter::Only(Language::Chinese), Letter::Only(Language::Japanese), Letter::Shared];
+            const KINDS: [Letter; 5] =
+                [Letter::Only(Language::Simplified), Letter::Only(Language::Traditional), Letter::Only(Language::Japanese), Letter::Chinese, Letter::Shared];
             let known = &KNOWN[c as usize];
             if known.load(Relaxed) == 0 {
                 let kind = unsafe {
-                    match (in_japanese(c), in_chinese(c)) {
-                        (false, _) => 1,
-                        (true, false) => 2,
-                        (true, true) => 3,
+                    match (in_set(c, GB_2312), in_set(c, BIG5), in_japanese(c)) {
+                        (true, false, false) => 1,
+                        // Japanese fonts also have the old forms that only Traditional Chinese still uses.
+                        (false, true, japanese) if !japanese || !in_japanese_today(c) => 2,
+                        (false, false, true) => 3,
+                        (_, _, false) => 4,
+                        _ => 5,
                     }
                 };
                 known.store(kind, Relaxed);
             }
-            kinds[known.load(Relaxed) as usize - 1]
+            KINDS[known.load(Relaxed) as usize - 1]
         }
         _ => Letter::Other,
     }
@@ -92,27 +102,36 @@ fn letter(c: char) -> Letter {
 /// The language of a line, or None when its letters do not tell. The flag says whether it has letters
 /// that both languages share. A line that quotes the other language belongs to the one it has more of.
 fn language(line: &str) -> (Option<Language>, bool) {
-    let (mut chinese, mut japanese, mut shared) = (0, 0, false);
+    let (mut simplified, mut traditional, mut chinese, mut japanese, mut shared) = (0, 0, 0, 0, false);
     for c in line.chars() {
         match letter(c) {
-            Letter::Only(Language::Chinese) => chinese += 1,
+            Letter::Only(Language::Simplified) => simplified += 1,
+            Letter::Only(Language::Traditional) => traditional += 1,
             Letter::Only(Language::Japanese) => japanese += 1,
+            Letter::Chinese => chinese += 1,
             Letter::Shared => shared = true,
             Letter::Other => {}
         }
     }
-    let l = match (chinese, japanese) {
-        (0, 0) => None,
-        (c, j) if j > c => Some(Language::Japanese),
-        _ => Some(Language::Chinese),
+    let l = match simplified + traditional + chinese {
+        c if japanese > c => Some(Language::Japanese),
+        0 => None,
+        _ if simplified == traditional => Some(kind_of_chinese(&LANGUAGES.chinese)),
+        _ if simplified > traditional => Some(Language::Simplified),
+        _ => Some(Language::Traditional),
     };
     (l, shared)
+}
+
+fn kind_of_chinese(language: &str) -> Language {
+    let traditional = ["Hant", "TW", "HK", "MO"].iter().any(|p| language.contains(p));
+    if traditional { Language::Traditional } else { Language::Simplified }
 }
 
 /// The language letters are drawn in when nothing says otherwise.
 fn usual() -> Option<Language> {
     match &LANGUAGES.first {
-        l if l.starts_with("zh") => Some(Language::Chinese),
+        l if l.starts_with("zh") => Some(kind_of_chinese(l)),
         l if l.starts_with("ja") => Some(Language::Japanese),
         _ => None,
     }
@@ -270,7 +289,10 @@ fn rasterize(r: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGlyph> {
         _ => 0.0,
     };
     let language = match language {
-        Some(Language::Chinese) => &LANGUAGES.chinese,
+        // The preferred kind keeps its region: Hong Kong and Taiwan write some letters differently.
+        Some(l) if l == kind_of_chinese(&LANGUAGES.chinese) => &LANGUAGES.chinese,
+        Some(Language::Simplified) => "zh-Hans",
+        Some(Language::Traditional) => "zh-Hant",
         Some(Language::Japanese) => "ja",
         None => &LANGUAGES.first,
     };
@@ -404,13 +426,27 @@ unsafe fn in_japanese(c: char) -> bool {
     }
 }
 
-/// Whether Chinese uses this letter: the common character sets of the mainland or of Taiwan have it.
-unsafe fn in_chinese(c: char) -> bool {
-    const GB_2312: u32 = 0x0930;
-    const BIG5: u32 = 0x0a03;
+/// The common letters of the mainland, of Taiwan and of Japan.
+const GB_2312: u32 = 0x0930;
+const BIG5: u32 = 0x0a03;
+const EUC_JP: u32 = 0x0920;
+
+/// How many bytes a letter has in a character set, and the first of them. None when it is not in the set.
+unsafe fn in_bytes(c: char, set: u32) -> Option<(c_long, u8)> {
     let s = string(c.encode_utf8(&mut [0; 4]));
-    let all = || Range { at: 0, len: c.len_utf16() as c_long };
-    [GB_2312, BIG5].iter().any(|e| unsafe { CFStringGetBytes(s.0, all(), *e, 0, 0, std::ptr::null_mut(), 0, std::ptr::null_mut()) } > 0)
+    let (mut b, mut used) = ([0u8; 8], 0);
+    let done = unsafe { CFStringGetBytes(s.0, Range { at: 0, len: c.len_utf16() as c_long }, set, 0, 0, b.as_mut_ptr(), 8, &mut used) };
+    (done > 0).then_some((used, b[0]))
+}
+
+unsafe fn in_set(c: char, set: u32) -> bool {
+    unsafe { in_bytes(c, set) }.is_some()
+}
+
+/// Whether Japanese writes with this letter today: it is in the first level of the Japanese standard,
+/// or one of the letters from the second level that schools teach.
+unsafe fn in_japanese_today(c: char) -> bool {
+    "彙鬱曖錮摯諧潰瘍瞭毀緻璽剝訃".contains(c) || matches!(unsafe { in_bytes(c, EUC_JP) }, Some((2, 0xb0..=0xcf)))
 }
 
 /// The interface font of the system in this weight.
@@ -501,12 +537,17 @@ mod tests {
     fn a_line_shows_its_language() {
         use Language::*;
         for (line, l) in [
-            ("今天讲边际效应与国际贸易", Some(Chinese)),
-            ("日语助词「の」的用法", Some(Chinese)),
+            ("今天讲边际效应与国际贸易", Some(Simplified)),
+            ("日语助词「の」的用法", Some(Simplified)),
+            ("價格與數量", Some(Traditional)),
+            ("經濟學導論：市場與價格", Some(Traditional)),
+            ("這裡說明「の」的用法", Some(Traditional)),
             ("市場と価格の関係を説明する。", Some(Japanese)),
             ("経済学 図書館", Some(Japanese)),
+            ("語彙を増やす、曖昧な憂鬱", Some(Japanese)),
             ("数学", None),
-            ("價格與數量", None),
+            ("市場", None),
+            ("語彙", None),
             ("Lecture 3", None),
         ] {
             assert_eq!(language(line).0, l, "{line}");
@@ -552,7 +593,7 @@ mod tests {
             }
             found
         };
-        for usual in [Language::Chinese, Language::Japanese] {
+        for usual in [Language::Simplified, Language::Traditional, Language::Japanese] {
             // Two texts, and the same two as lines of one.
             for texts in [&["直线与际", "直線です"][..], &["直线与际\n直線です"][..]] {
                 let f = shapes(texts, usual);
@@ -561,6 +602,8 @@ mod tests {
             // A line that does not tell follows the one beside it.
             let f = shapes(&["直线与际", "です直", "直"], usual);
             assert!(f[1] == f[2] && f[0] != f[1], "{usual:?} {f:?}");
+            let f = shapes(&["直线与际", "直線與學", "直線です"], usual);
+            assert!(f[0] != f[1] && f[1] != f[2] && f[0] != f[2], "{usual:?} {f:?}");
         }
     }
 }
