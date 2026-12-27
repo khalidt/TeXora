@@ -64,6 +64,7 @@ pub enum Icon {
     First,
     Prev,
     Next,
+    Down,
     Last,
     List,
     Ask,
@@ -279,6 +280,7 @@ pub fn paint(p: &Painter, r: Rect, icon: Icon, c: Color32) {
         }
         Icon::Prev => line(&[(16.0, 4.5), (8.0, 12.0), (16.0, 19.5)]),
         Icon::Next => line(&[(8.0, 4.5), (16.0, 12.0), (8.0, 19.5)]),
+        Icon::Down => line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
         Icon::Last => {
             line(&[(18.0, 5.0), (18.0, 19.0)]);
             line(&[(6.0, 5.0), (14.0, 12.0), (6.0, 19.0)]);
