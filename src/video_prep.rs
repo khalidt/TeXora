@@ -691,7 +691,7 @@ mod tests {
         let after = video::tools();
         assert_eq!((after.choice, after.ffmpeg, after.vlc), (before.choice, before.ffmpeg, before.vlc), "the project changed nothing");
         // The engine named in the .tex is one of three built-in names, never a program path.
-        assert_eq!(crate::latex::detect_engine("% !TEX program = /bin/sh\n"), crate::latex::Engine::PdfLatex);
+        assert_eq!(crate::latex::detect_engine("% !TEX program = /bin/sh\n", None), crate::latex::Engine::PdfLatex);
         // A link in a PDF carries flags and a path, nothing else, and the path stays inside the folder.
         let l = parse_link("texora-video:a1l1m1p5 -f lavfi -i /bin/sh:../../bin/sh").unwrap();
         assert_eq!((l.autoplay, l.repeat, l.mute, l.at), (true, true, true, 5));
