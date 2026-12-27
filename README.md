@@ -7,7 +7,33 @@
 <p align="center">
   A presenter for <span> L<sup>A</sup>T<sub>E</sub>X </span> Beamer and PDF slides:<br>
   private notes, a teleprompter, audience screen, live LaTeX editor, rehearsal analytics, an AI assistant, animation and video.<br>
-  macOS, Windows and Linux.
+</p>
+
+<p align="center">
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://img.shields.io/github/v/release/khalidt/TeXora?color=0969DA" alt="Latest release"></a>
+  <a href="https://github.com/khalidt/TeXora/releases"><img src="https://img.shields.io/github/downloads/khalidt/TeXora/total?color=1A7F37" alt="Downloads, all releases"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/static/v1?label=license&amp;message=PolyForm%20Noncommercial%201.0.0&amp;color=9A6700" alt="License: PolyForm Noncommercial 1.0.0"></a>
+</p>
+
+<p align="center">
+  <!-- Desktop platforms -->
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white" alt="macOS"></a>
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://custom-icon-badges.demolab.com/badge/Windows-0078D6?logo=windows11&logoColor=white" alt="Windows"></a>
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://img.shields.io/badge/Linux-DEB-A81D33?logo=debian&logoColor=white" alt="DEB"></a>
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://img.shields.io/badge/Linux-RPM-EE0000?logo=redhat&logoColor=white" alt="RPM"></a>
+  <a href="https://github.com/khalidt/TeXora/releases/latest"><img src="https://img.shields.io/badge/Linux-AppImage-2C3E50?logo=linux&logoColor=white" alt="AppImage"></a>
+  <a href="https://www.latex-project.org"><img src="https://img.shields.io/badge/LaTeX-008080?logo=latex&logoColor=white" alt="LaTeX"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/khalidt/TeXora"><img src="https://img.shields.io/badge/editor-live%20LaTeX-2e7d32?labelColor=3a3a3a" alt="Live LaTeX editor"></a>
+  <img src="https://img.shields.io/static/v1?label=slides&amp;message=Beamer%20%7C%20PDF&amp;color=008080" alt="Slides: Beamer and PDF">
+  <img src="https://img.shields.io/static/v1?label=rehearsal&amp;message=analytics&amp;color=0969DA" alt="Rehearsal analytics">
+  <img src="https://img.shields.io/static/v1?label=animations&amp;message=animate%20package&amp;color=0969DA" alt="Animations: animate package">
+  <img src="https://img.shields.io/static/v1?label=video&amp;message=MP4%20%7C%20M4V%20%7C%20MOV%20%7C%203GP%20%7C%20MKV%20%7C%20WebM%20%7C%20AVI%20%7C%20OGV%20%7C%20FLV%20%7C%20MPG%20%7C%20MPEG%20%7C%20TS%20%7C%20WMV&amp;color=0969DA" alt="Video formats: MP4, M4V, MOV, 3GP, MKV, WebM, AVI, OGV, FLV, MPG, MPEG, TS, WMV">
+  <br>
+  <img src="https://img.shields.io/static/v1?label=images&amp;message=PNG%20%7C%20JPEG%20%7C%20GIF%20%7C%20PDF%20%7C%20EPS%20%7C%20AVIF%20%7C%20WebP%20%7C%20HEIC%2FHEIF%20%7C%20JPEG%20XL%20%7C%20TIFF%20%7C%20BMP&amp;color=blue" alt="Supported image formats: PNG, JPEG, GIF, PDF, EPS, AVIF, WebP, HEIC/HEIF, JPEG XL, TIFF, BMP">
+  <img src="https://img.shields.io/static/v1?label=accessibility&amp;message=WCAG%202.2%20and%20PDF%2FUA%20checks&amp;color=0969DA" alt="Accessibility: WCAG 2.2 and PDF/UA checks">
 </p>
 
 <p align="center">
@@ -62,15 +88,28 @@ Each system has an installer and a portable package in the [latest release](http
 | Windows 10 and 11 (x64)                | `TeXora-<version>-windows-x64-setup.exe` | `…-windows-x64.zip`                   |
 | Debian, Ubuntu and derivatives (x64)   | `TeXora-<version>-linux-x64.deb`         | `…-linux-x64.tar.gz`                  |
 | Debian, Ubuntu and derivatives (arm64) | `TeXora-<version>-linux-arm64.deb`       | `…-linux-arm64.tar.gz`                |
+| Fedora, RHEL, openSUSE (x64)           | `TeXora-<version>-linux-x64.rpm`         | `…-linux-x64.tar.gz`                  |
+| Fedora, RHEL, openSUSE (arm64)         | `TeXora-<version>-linux-arm64.rpm`       | `…-linux-arm64.tar.gz`                |
+| Any Linux, nothing installed (x64)     |                                          | `…-linux-x64.AppImage`                |
+| Any Linux, nothing installed (arm64)   |                                          | `…-linux-arm64.AppImage`              |
 
 - **macOS**: open the `.dmg` and drag **TeXora** to **Applications**. macOS asks for confirmation the
   first time; see [First launch on macOS](#first-launch-on-macos).
 - **Windows**: run the setup program. It installs per user without administrator rights (or for all
   users), adds Start menu and "Open with" entries for PDF and `.tex` files, and can be removed from
   *Installed apps*. Windows may warn about an unknown publisher.
-- **Linux**: `sudo apt install ./TeXora-<version>-linux-x64.deb`, then start **TeXora** from the menu or
-  run `texora`. The `.tar.gz` runs from any folder with `./TeXora`. Requires glibc 2.31 or newer
-  (Ubuntu 20.04, Debian 11 or later) and an X11 or Wayland desktop.
+- **Linux**: install the package for your distribution, then start **TeXora** from the menu or run
+  `texora`:
+  - Debian, Ubuntu: `sudo apt install ./TeXora-<version>-linux-x64.deb`
+  - Fedora, RHEL: `sudo dnf install ./TeXora-<version>-linux-x64.rpm`
+  - openSUSE: `sudo zypper install ./TeXora-<version>-linux-x64.rpm`
+  - Any distribution, nothing installed: `chmod +x TeXora-<version>-linux-x64.AppImage`, then open it.
+    If it reports that FUSE is missing, install `libfuse2` (or `fuse`), or run it with
+    `--appimage-extract-and-run`.
+  - The `.tar.gz` runs from any folder with `./TeXora`.
+
+  All need glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora 32 or later) and an X11 or Wayland
+  desktop. Updates offer the same kind of package you installed.
 
 **Requirements.** Presenting PDF files needs nothing else: each package includes the PDF engine.
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run this after every new version: scripts/release.sh
-# Tests the code, builds all five packages and the installers (Mac disk images, Linux .deb files) into
+# Tests the code, builds all five packages and the installers (Mac disk images, Linux .deb and .rpm
+# files, and Linux AppImages when Docker is running) into
 # dist/<version>/, and writes an honest report of what was actually run and what was only built.
 # The Windows installer needs Windows, so only .github/workflows/release.yml makes it.
 set -eu
@@ -38,11 +39,23 @@ done
 echo "== Linux .deb installers"
 python3 scripts/make-deb.py linux-x64
 python3 scripts/make-deb.py linux-arm64
+# The .rpm needs rpmbuild and the AppImage mksquashfs, both Linux tools, so they are made in Linux
+# containers. Without Docker they are left to the GitHub workflow, which makes and runs them too.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  echo "== Linux .rpm installers (in a Fedora container)"
+  docker run --rm -v "$PWD:/src" -w /src fedora:latest sh -c \
+    'dnf install -y -q rpm-build >/dev/null 2>&1 && sh scripts/make-rpm.sh linux-x64 && sh scripts/make-rpm.sh linux-arm64'
+  echo "== Linux AppImages (in a Debian container)"
+  docker run --rm -v "$PWD:/src" -w /src debian:12 sh -c \
+    'apt-get update -qq >/dev/null && apt-get install -y -qq squashfs-tools curl ca-certificates >/dev/null 2>&1 && sh scripts/make-appimage.sh linux-x64 && sh scripts/make-appimage.sh linux-arm64'
+else
+  echo "== Docker is not running: the .rpm and AppImage files are made by the GitHub workflow only"
+fi
 
 echo "== No ffmpeg, VLC or codec library in any package"
 sh scripts/check-no-codecs.sh "$OUT"
 
-(cd "$OUT" && shasum -a 256 TeXora-*.zip TeXora-*.tar.gz TeXora-*.dmg TeXora-*.deb > SHA256SUMS.txt)
+(cd "$OUT" && shasum -a 256 $(ls TeXora-*.zip TeXora-*.tar.gz TeXora-*.dmg TeXora-*.deb TeXora-*.rpm TeXora-*.AppImage 2>/dev/null) > SHA256SUMS.txt)
 
 
 REPORT="$OUT/RELEASE-REPORT.txt"
@@ -61,7 +74,7 @@ REPORT="$OUT/RELEASE-REPORT.txt"
   done
   echo
   echo "Installers made here:"
-  (cd "$OUT" && ls TeXora-*.dmg TeXora-*.deb) | sed 's/^/  /'
+  (cd "$OUT" && ls TeXora-*.dmg TeXora-*.deb TeXora-*.rpm TeXora-*.AppImage 2>/dev/null) | sed 's/^/  /'
   echo "  (Windows installer: made and tested by the GitHub workflow)"
 } > "$REPORT"
 cat "$REPORT"

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.0
+
+### Added
+
+- **RPM Packages:** `.rpm` installers for Fedora, Red Hat Enterprise Linux, openSUSE and other RPM-based distributions, for x64 and arm64.
+  - Install with `sudo dnf install ./TeXora-1.10.0-linux-x64.rpm` (or `zypper` on openSUSE).
+  - Installs the same files as the `.deb`: TeXora in `/opt/texora`, `texora` on the PATH, a menu entry and an icon.
+- **AppImage:** A portable download that runs on most Linux distributions without installing, for x64 and arm64.
+  - Make it executable, then open it.
+  - Where FUSE is missing, it runs with `--appimage-extract-and-run`.
+- **Matching Updates:** The update notice offers the same kind of package that is installed: the `.deb` on Debian and Ubuntu, the `.rpm` on RPM-based systems, and the AppImage when running from an AppImage.
+
 ## 1.9.3
 
 ### Fixed

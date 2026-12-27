@@ -64,7 +64,7 @@ pub fn interpret(body: &str, current: &str) -> Outcome {
             version: tag.trim_start_matches(['v', 'V']).to_string(),
             url: v["html_url"].as_str().unwrap_or("").to_string(),
             notes: v["body"].as_str().unwrap_or("").trim().to_string(),
-            download: pick_asset(&files, std::env::consts::OS, std::env::consts::ARCH, std::path::Path::new("/usr/bin/dpkg").exists()),
+            download: pick_asset(&files, std::env::consts::OS, std::env::consts::ARCH, LinuxKind::here()),
         }
     } else {
         Outcome::UpToDate
@@ -74,21 +74,53 @@ pub fn interpret(body: &str, current: &str) -> Outcome {
 /// How often TeXora looks again while it stays open, so a release made during a long session is noticed.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
+/// How TeXora came to this Linux computer, which decides the download an update offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LinuxKind {
+    /// Running from an AppImage: the next AppImage.
+    AppImage,
+    /// Debian, Ubuntu and their relatives: the .deb.
+    Deb,
+    /// Fedora, Red Hat, openSUSE and their relatives: the .rpm.
+    Rpm,
+    /// Anything else: the AppImage, which runs without installing.
+    Other,
+}
+
+impl LinuxKind {
+    pub fn here() -> Self {
+        // The AppImage's own start-up program sets APPIMAGE to the file being run.
+        if std::env::var_os("APPIMAGE").is_some() {
+            LinuxKind::AppImage
+        } else if std::path::Path::new("/usr/bin/dpkg").exists() {
+            LinuxKind::Deb
+        } else if std::path::Path::new("/usr/bin/rpm").exists() {
+            LinuxKind::Rpm
+        } else {
+            LinuxKind::Other
+        }
+    }
+}
+
 /// The release file that suits this computer: the installer first, the portable package otherwise.
-/// `os` and `arch` are Rust's names (macos, windows, linux; aarch64, x86_64).
-pub fn pick_asset(files: &[(String, String)], os: &str, arch: &str, has_dpkg: bool) -> Option<(String, String)> {
+/// `os` and `arch` are Rust's names (macos, windows, linux; aarch64, x86_64). Releases from before
+/// 1.10.0 have no .rpm or AppImage, so the .tar.gz stays the last choice on Linux.
+pub fn pick_asset(files: &[(String, String)], os: &str, arch: &str, linux: LinuxKind) -> Option<(String, String)> {
     let a = if matches!(arch, "aarch64" | "arm64") { "arm64" } else { "x64" };
     let wanted: Vec<String> = match os {
         "macos" => vec![format!("-mac-{a}.dmg"), format!("-mac-{a}.zip")],
         "windows" => vec!["-windows-x64-setup.exe".into(), "-windows-x64.zip".into()],
         _ => {
-            let mut w = vec![];
-            if has_dpkg {
-                // Named like the other downloads from 1.7.0 (TeXora-1.7.0-linux-x64.deb); the Debian-style
-                // name of earlier releases (texora_1.6.1_amd64.deb) is still recognised.
-                w.push(format!("-linux-{a}.deb"));
-                w.push(if a == "arm64" { "_arm64.deb".to_string() } else { "_amd64.deb".to_string() });
-            }
+            let (deb, rpm, appimage) = (format!("-linux-{a}.deb"), format!("-linux-{a}.rpm"), format!("-linux-{a}.AppImage"));
+            // Named like the other downloads from 1.7.0 (TeXora-1.7.0-linux-x64.deb); the Debian-style
+            // name of earlier releases (texora_1.6.1_amd64.deb) is still recognised.
+            let old_deb = if a == "arm64" { "_arm64.deb".to_string() } else { "_amd64.deb".to_string() };
+            let mut w = match linux {
+                LinuxKind::AppImage => vec![appimage],
+                LinuxKind::Deb => vec![deb, old_deb],
+                LinuxKind::Rpm => vec![rpm, appimage],
+                LinuxKind::Other => vec![appimage],
+            };
             w.push(format!("-linux-{a}.tar.gz"));
             w
         }
@@ -170,21 +202,40 @@ mod tests {
 
     #[test]
     fn each_computer_gets_its_own_package() {
+        use LinuxKind::*;
         let f = release_files();
-        let name = |os, arch, dpkg| pick_asset(&f, os, arch, dpkg).map(|(n, _)| n);
-        assert_eq!(name("macos", "aarch64", false).as_deref(), Some("TeXora-1.0.1-mac-arm64.dmg"));
-        assert_eq!(name("macos", "x86_64", false).as_deref(), Some("TeXora-1.0.1-mac-x64.dmg"));
-        assert_eq!(name("windows", "x86_64", false).as_deref(), Some("TeXora-1.0.1-windows-x64-setup.exe"));
-        assert_eq!(name("linux", "x86_64", true).as_deref(), Some("TeXora-1.0.1-linux-x64.deb"));
-        assert_eq!(name("linux", "aarch64", true).as_deref(), Some("TeXora-1.0.1-linux-arm64.deb"));
-        assert_eq!(name("linux", "x86_64", false).as_deref(), Some("TeXora-1.0.1-linux-x64.tar.gz"));
+        let name = |os, arch, kind| pick_asset(&f, os, arch, kind).map(|(n, _)| n);
+        assert_eq!(name("macos", "aarch64", Other).as_deref(), Some("TeXora-1.0.1-mac-arm64.dmg"));
+        assert_eq!(name("macos", "x86_64", Other).as_deref(), Some("TeXora-1.0.1-mac-x64.dmg"));
+        assert_eq!(name("windows", "x86_64", Other).as_deref(), Some("TeXora-1.0.1-windows-x64-setup.exe"));
+        assert_eq!(name("linux", "x86_64", Deb).as_deref(), Some("TeXora-1.0.1-linux-x64.deb"));
+        assert_eq!(name("linux", "aarch64", Deb).as_deref(), Some("TeXora-1.0.1-linux-arm64.deb"));
+        // This old release has no .rpm or AppImage, so the others get the .tar.gz.
+        assert_eq!(name("linux", "x86_64", Rpm).as_deref(), Some("TeXora-1.0.1-linux-x64.tar.gz"));
+        assert_eq!(name("linux", "x86_64", Other).as_deref(), Some("TeXora-1.0.1-linux-x64.tar.gz"));
         // A release from before 1.7.0 names its .deb the Debian way.
         let old: Vec<(String, String)> = ["TeXora-1.6.1-linux-x64.tar.gz", "texora_1.6.1_amd64.deb"].iter().map(|n| (n.to_string(), format!("https://example.com/{n}"))).collect();
-        assert_eq!(pick_asset(&old, "linux", "x86_64", true).map(|(n, _)| n).as_deref(), Some("texora_1.6.1_amd64.deb"));
+        assert_eq!(pick_asset(&old, "linux", "x86_64", Deb).map(|(n, _)| n).as_deref(), Some("texora_1.6.1_amd64.deb"));
         // With no installer for this computer, the portable package is offered; with nothing, no button.
         let zips: Vec<_> = f.iter().filter(|(n, _)| !n.ends_with(".dmg")).cloned().collect();
-        assert_eq!(pick_asset(&zips, "macos", "aarch64", false).map(|(n, _)| n).as_deref(), Some("TeXora-1.0.1-mac-arm64.zip"));
-        assert_eq!(pick_asset(&[], "macos", "aarch64", false), None);
+        assert_eq!(pick_asset(&zips, "macos", "aarch64", Other).map(|(n, _)| n).as_deref(), Some("TeXora-1.0.1-mac-arm64.zip"));
+        assert_eq!(pick_asset(&[], "macos", "aarch64", Other), None);
+    }
+
+    #[test]
+    fn linux_gets_the_deb_rpm_or_appimage_it_came_from() {
+        use LinuxKind::*;
+        let f: Vec<(String, String)> = ["deb", "rpm", "AppImage", "tar.gz"]
+            .iter()
+            .flat_map(|ext| ["x64", "arm64"].map(|a| format!("TeXora-1.10.0-linux-{a}.{ext}")))
+            .map(|n| (n.clone(), format!("https://example.com/{n}")))
+            .collect();
+        let name = |arch, kind| pick_asset(&f, "linux", arch, kind).map(|(n, _)| n);
+        assert_eq!(name("x86_64", Deb).as_deref(), Some("TeXora-1.10.0-linux-x64.deb"));
+        assert_eq!(name("x86_64", Rpm).as_deref(), Some("TeXora-1.10.0-linux-x64.rpm"));
+        assert_eq!(name("aarch64", Rpm).as_deref(), Some("TeXora-1.10.0-linux-arm64.rpm"));
+        assert_eq!(name("x86_64", AppImage).as_deref(), Some("TeXora-1.10.0-linux-x64.AppImage"));
+        assert_eq!(name("aarch64", Other).as_deref(), Some("TeXora-1.10.0-linux-arm64.AppImage"));
     }
 
     #[test]

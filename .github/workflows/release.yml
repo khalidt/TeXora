@@ -96,12 +96,43 @@ jobs:
           test -f /usr/share/applications/texora.desktop
           sudo apt-get remove -y texora
           echo "Installer: $(basename "$DEB") installed, run and removed on ${{ matrix.runner }}" >> "dist/$V/TeXora-$V-${{ matrix.kind }}.validation.txt"
+      - name: Fedora and RPM-based installer (.rpm), installed, run and removed in Fedora
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sudo apt-get install -y --no-install-recommends rpm
+          sh scripts/make-rpm.sh ${{ matrix.kind }}
+          RPM=$(basename "$(ls dist/$V/TeXora-*.rpm)")
+          rpm -qip "dist/$V/$RPM"
+          docker run --rm -v "$PWD/dist/$V:/out:ro" fedora:latest sh -ec "
+            dnf install -y /out/$RPM
+            texora --version
+            texora --self-test
+            test -f /usr/share/applications/texora.desktop
+            dnf remove -y texora
+            test ! -e /opt/texora"
+          echo "Installer: $RPM installed, run and removed in Fedora on ${{ matrix.runner }}" >> "dist/$V/TeXora-$V-${{ matrix.kind }}.validation.txt"
+      - name: Portable AppImage, run with a window on a virtual screen
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          sh scripts/make-appimage.sh ${{ matrix.kind }}
+          RUN=$(mktemp -d)
+          AI="$RUN/TeXora-$V-${{ matrix.kind }}.AppImage"
+          cp "dist/$V/TeXora-$V-${{ matrix.kind }}.AppImage" "$AI"
+          # GitHub's machines have no FUSE; the AppImage then unpacks itself and runs, as it can for anyone.
+          "$AI" --appimage-extract-and-run --version
+          "$AI" --appimage-extract-and-run --self-test
+          TEXORA_CONFIG="$RUN/settings.json" xvfb-run -a -s "-screen 0 1600x1000x24" "$AI" --appimage-extract-and-run --view presenter --screenshot "$RUN/window.png"
+          test -s "$RUN/window.png"
+          echo "Portable: $(basename "$AI") run (self-test and a window) on ${{ matrix.runner }}" >> "dist/$V/TeXora-$V-${{ matrix.kind }}.validation.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.kind }}
           path: |
             dist/*/*.tar.gz
             dist/*/*.deb
+            dist/*/*.rpm
+            dist/*/*.AppImage
             dist/*/*.validation.txt
           if-no-files-found: error
 
@@ -185,13 +216,13 @@ jobs:
       - name: Gather the downloads
         run: |
           mkdir upload
-          find artifacts -type f \( -name 'TeXora-*.zip' -o -name 'TeXora-*.tar.gz' -o -name '*.dmg' -o -name '*.deb' -o -name '*-setup.exe' \) -exec cp {} upload/ \;
+          find artifacts -type f \( -name 'TeXora-*.zip' -o -name 'TeXora-*.tar.gz' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' \) -exec cp {} upload/ \;
           find artifacts -type f -name '*.validation.txt' | sort | while read -r f; do
             printf '===== %s\n' "$(basename "$f" .validation.txt)"; cat "$f"; echo
           done > upload/VALIDATION.txt
           (cd upload && sha256sum $(ls | grep -v -e '^VALIDATION.txt$') > SHA256SUMS.txt)
           ls -l upload
-          for need in mac-arm64.dmg mac-x64.dmg mac-arm64.zip mac-x64.zip windows-x64-setup.exe windows-x64.zip linux-x64.tar.gz linux-arm64.tar.gz linux-x64.deb linux-arm64.deb; do
+          for need in mac-arm64.dmg mac-x64.dmg mac-arm64.zip mac-x64.zip windows-x64-setup.exe windows-x64.zip linux-x64.tar.gz linux-arm64.tar.gz linux-x64.deb linux-arm64.deb linux-x64.rpm linux-arm64.rpm linux-x64.AppImage linux-arm64.AppImage; do
             ls upload | grep -q -- "$need" || { echo "Missing $need" >&2; exit 1; }
           done
       - name: Release notes
@@ -209,6 +240,10 @@ jobs:
           | Windows 10 and 11 (x64) | [TeXora-$V-windows-x64-setup.exe](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-windows-x64-setup.exe) | [zip](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-windows-x64.zip) |
           | Debian, Ubuntu (x64) | [TeXora-$V-linux-x64.deb](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-x64.deb) | [tar.gz](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-x64.tar.gz) |
           | Debian, Ubuntu (arm64) | [TeXora-$V-linux-arm64.deb](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-arm64.deb) | [tar.gz](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-arm64.tar.gz) |
+          | Fedora, RHEL, openSUSE (x64) | [TeXora-$V-linux-x64.rpm](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-x64.rpm) | [tar.gz](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-x64.tar.gz) |
+          | Fedora, RHEL, openSUSE (arm64) | [TeXora-$V-linux-arm64.rpm](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-arm64.rpm) | [tar.gz](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-arm64.tar.gz) |
+          | Any Linux, no install (x64) | | [TeXora-$V-linux-x64.AppImage](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-x64.AppImage) |
+          | Any Linux, no install (arm64) | | [TeXora-$V-linux-arm64.AppImage](https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/TeXora-$V-linux-arm64.AppImage) |
 
           <details>
           <summary>Opening TeXora for the first time</summary>
@@ -224,8 +259,13 @@ jobs:
           **Windows.** Run the setup program. If Windows warns about an unknown publisher, click More info,
           then Run anyway.
 
-          **Linux.** Install the package for your computer, for example
-          sudo apt install ./TeXora-$V-linux-x64.deb
+          **Linux.** Install the package for your computer:
+
+          - Debian, Ubuntu: sudo apt install ./TeXora-$V-linux-x64.deb
+          - Fedora, RHEL: sudo dnf install ./TeXora-$V-linux-x64.rpm
+          - openSUSE: sudo zypper install ./TeXora-$V-linux-x64.rpm
+          - Any other Linux, without installing: chmod +x TeXora-$V-linux-x64.AppImage, then open it. If it
+            says FUSE is missing, install libfuse2 (or fuse) or run it with --appimage-extract-and-run.
 
           To compile .tex files, install a TeX distribution: MacTeX on macOS, MiKTeX or TeX Live on
           Windows, TeX Live on Linux. More details are in the
