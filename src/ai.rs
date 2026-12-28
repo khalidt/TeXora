@@ -256,6 +256,7 @@ pub fn ask_ollama(base: &str, model: &str, system: &str, turns: &[Turn], mut emi
 fn version_of(path: &std::path::Path) -> String {
     let child = std::process::Command::new(path)
         .arg("--version")
+        .env("PATH", agent_path_env(path))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -323,6 +324,7 @@ pub fn ask_agent(path: &std::path::Path, args: &[&str], prompt: &str, limit: Dur
     let spawned = std::process::Command::new(path)
         .args(args)
         .current_dir(quiet_dir())
+        .env("PATH", agent_path_env(path))
         .env_remove("CLAUDECODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -360,11 +362,13 @@ pub fn ask_agent(path: &std::path::Path, args: &[&str], prompt: &str, limit: Dur
         });
     }
     let start = std::time::Instant::now();
-    let mut got_text = false;
+    let mut first_line = String::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
-                got_text |= !line.trim().is_empty();
+                if first_line.is_empty() {
+                    first_line = line.trim().to_string();
+                }
                 emit(Event::Text(line + "\n"));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -380,12 +384,57 @@ pub fn ask_agent(path: &std::path::Path, args: &[&str], prompt: &str, limit: Dur
     let status = child.wait();
     let err = err_thread.join().unwrap_or_default();
     match status {
-        Ok(s) if s.success() && got_text => emit(Event::Done { stop_reason: "end_turn".to_string(), input_tokens: 0, output_tokens: 0 }),
+        Ok(s) if s.success() && !first_line.is_empty() => emit(Event::Done { stop_reason: "end_turn".to_string(), input_tokens: 0, output_tokens: 0 }),
         _ => {
-            let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("The agent gave no answer. Is it signed in?");
-            emit(Event::Error(first.chars().take(200).collect()));
+            let agent = path.file_stem().unwrap_or_default().to_string_lossy();
+            emit(Event::Error(agent_failure(&agent, &first_line, &err, status.ok().and_then(|s| s.code()))));
         }
     }
+}
+
+/// Why an agent failed, from the first line of its answer, its error output and its exit code.
+fn agent_failure(agent: &str, answer: &str, err: &str, code: Option<i32>) -> String {
+    let answer = Some(answer).filter(|l| !l.is_empty());
+    let mut lines = err.lines().map(str::trim).filter(|l| !l.is_empty());
+    let short = |l: &str| l.trim_end_matches('.').chars().take(200).collect::<String>();
+    if agent == "claude" {
+        // Claude Code gives the reason as its answer. Its error output may only tell of a plugin's hook.
+        let reason = answer.or(lines.find(|l| !l.contains(" hook ["))).unwrap_or(NO_ANSWER);
+        let low = reason.to_lowercase();
+        if ["failed to authenticate", "not logged in", "oauth token"].iter().any(|w| low.contains(w)) {
+            return format!("{}. To sign in again, run \"claude auth login\" in a terminal.", short(reason));
+        }
+        return reason.chars().take(200).collect();
+    }
+    if err.contains("node: No such file") || err.contains("node’: No such file") {
+        return "This program needs Node.js, which TeXora could not find.".to_string();
+    }
+    if agent == "gemini" {
+        // An old version prints its whole help first.
+        if let Some(l) = err.lines().find(|l| l.starts_with("Unknown argument")) {
+            return format!("This Gemini CLI is too old ({}). {GEMINI_NEEDS}", short(l));
+        }
+        let reason = lines.find(|l| *l != "Loaded cached credentials.").or(answer).unwrap_or(NO_ANSWER);
+        // Gemini CLI ends with 41 when it could not sign in.
+        if code == Some(41) {
+            return format!("{}. {GEMINI_NEEDS}", short(reason));
+        }
+        return reason.chars().take(200).collect();
+    }
+    lines.next().or(answer).unwrap_or(NO_ANSWER).chars().take(200).collect()
+}
+
+/// Since 18 June 2026 Gemini CLI no longer serves personal Google accounts.
+const GEMINI_NEEDS: &str = "Gemini CLI now needs a Gemini API key or a company licence; personal Google accounts no longer work with it.";
+
+const NO_ANSWER: &str = "The agent gave no answer. Is it signed in?";
+
+/// The PATH for an agent, with the agent's own folder added: an app opened from the Dock has a short
+/// PATH, and a program installed with npm needs `node`, which is usually beside it.
+pub fn agent_path_env(program: &std::path::Path) -> std::ffi::OsString {
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&old).chain(program.parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_path_buf()));
+    std::env::join_paths(dirs).unwrap_or(old)
 }
 
 /// Claude Code answers once, with no tools, and without what it would otherwise bring along from this
@@ -739,6 +788,35 @@ mod tests {
     fn local_agent_failure_shows_its_message() {
         let p = fake_agent("fail", "cat >/dev/null; echo 'Please log in' >&2; exit 1");
         assert_eq!(test_agent(&p, &[]), Err("Please log in".to_string()));
+    }
+
+    #[test]
+    fn a_failed_agent_gives_the_real_reason() {
+        let hook = "SessionEnd hook [node \"x.mjs\"] failed: /bin/sh: node: command not found\n";
+        let expired = "Failed to authenticate: OAuth session expired and could not be refreshed";
+        let told = format!("{expired}. To sign in again, run \"claude auth login\" in a terminal.");
+        let claude = |answer: &str, err: &str| agent_failure("claude", answer, err, Some(1));
+        assert_eq!(claude(expired, hook), told);
+        assert_eq!(claude("", &format!("{hook}{expired}\n")), told);
+        assert_eq!(claude("Credit balance is too low", hook), "Credit balance is too low");
+        assert_eq!(claude("", hook), NO_ANSWER);
+
+        let gemini = |answer: &str, err: &str, code| agent_failure("gemini", answer, err, Some(code));
+        assert_eq!(gemini("Slide 3 is", "Loaded cached credentials.\nQuota used up\n", 1), "Quota used up");
+        assert_eq!(gemini("", "Please set an Auth method.\n", 41), format!("Please set an Auth method. {GEMINI_NEEDS}"));
+        assert_eq!(gemini("", "env: node: No such file or directory\n", 127), "This program needs Node.js, which TeXora could not find.");
+        assert!(gemini("", "Options:\n  -m, --model\n\nUnknown arguments: output-format, outputFormat\n", 1).contains("too old"));
+    }
+
+    /// Programs installed with npm start `node`, which is beside them and not on the PATH of the Dock.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_finds_programs_beside_it() {
+        let p = fake_agent("path", "cat >/dev/null; texora-beside-test");
+        let beside = p.with_file_name("texora-beside-test");
+        std::fs::copy(fake_agent("beside", "echo found"), &beside).unwrap();
+        assert_eq!(test_agent(&p, &[]), Ok("found".to_string()));
+        let _ = std::fs::remove_file(beside);
     }
 
     #[cfg(unix)]

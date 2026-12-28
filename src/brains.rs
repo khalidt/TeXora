@@ -102,6 +102,7 @@ fn run_with_input(path: &Path, args: &[String], input: &str, limit: Duration) ->
     let mut child = std::process::Command::new(path)
         .args(args)
         .current_dir(crate::ai::quiet_dir())
+        .env("PATH", crate::ai::agent_path_env(path))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -143,6 +144,22 @@ fn first_line(s: &str) -> Option<String> {
     s.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(200).collect())
 }
 
+/// Why Codex failed. Its error output begins with its version, its settings and the request; the reason
+/// is the last line marked as an error, sometimes as JSON.
+fn codex_failure(err: &str) -> String {
+    let marked = err.lines().rev().find_map(|l| l.strip_prefix("ERROR: ").or_else(|| l.strip_prefix("Error: ")));
+    let Some(reason) = marked else {
+        let first = first_line(err).filter(|l| !l.starts_with("OpenAI Codex"));
+        return first.unwrap_or_else(|| "Codex gave no answer. Is it signed in? Run codex once in a terminal.".to_string());
+    };
+    let said = serde_json::from_str::<Value>(reason).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string));
+    let reason = said.unwrap_or_else(|| reason.split(", url: ").next().unwrap_or(reason).to_string());
+    if reason.contains("401 Unauthorized") {
+        return "Codex is not signed in, or its sign-in has expired. To sign in again, run \"codex login\" in a terminal.".to_string();
+    }
+    reason.trim().chars().take(200).collect()
+}
+
 /// One answer from Codex CLI. Its progress goes elsewhere; the answer is read from the file it writes.
 pub fn ask_codex(path: &Path, system: &str, turns: &[Turn], limit: Duration, mut emit: impl FnMut(Event)) {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -155,7 +172,7 @@ pub fn ask_codex(path: &Path, system: &str, turns: &[Turn], limit: Duration, mut
             emit(Event::Text(answer.trim().to_string()));
             emit(Event::Done { stop_reason: "end_turn".to_string(), input_tokens: 0, output_tokens: 0 });
         }
-        Ok((_, _, err)) => emit(Event::Error(first_line(&err).unwrap_or_else(|| "Codex gave no answer. Is it signed in? Run codex once in a terminal.".to_string()))),
+        Ok((_, _, err)) => emit(Event::Error(codex_failure(&err))),
         Err(e) => emit(Event::Error(format!("Codex: {e}"))),
     }
 }
@@ -344,6 +361,17 @@ pub const TEST_QUESTION: &str = "Reply with exactly: TeXora AI ready";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_gives_the_real_reason() {
+        let start = "2026-12-28T14:28:56Z ERROR codex_models_manager::cache: failed to load\nOpenAI Codex v0.144.6\n--------\nuser\nWhy?\n";
+        let signed_out = format!("{start}ERROR: Reconnecting... 5/5\nERROR: unexpected status 401 Unauthorized: Missing bearer, url: https://api.openai.com/v1/responses\n");
+        assert!(codex_failure(&signed_out).contains("codex login"));
+        let model = format!("{start}ERROR: {{\"type\":\"error\",\"status\":400,\"error\":{{\"message\":\"The 'x' model is not supported.\"}}}}\n");
+        assert_eq!(codex_failure(&model), "The 'x' model is not supported.");
+        assert_eq!(codex_failure("Please log in\n"), "Please log in");
+        assert!(codex_failure("OpenAI Codex v0.144.6\n").contains("Is it signed in?"));
+    }
 
     #[test]
     fn every_brain_says_how_to_get_it_on_every_system() {
