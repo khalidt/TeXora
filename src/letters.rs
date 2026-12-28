@@ -81,15 +81,13 @@ fn letter(c: char) -> Letter {
                 [Letter::Only(Language::Simplified), Letter::Only(Language::Traditional), Letter::Only(Language::Japanese), Letter::Chinese, Letter::Shared];
             let known = &KNOWN[c as usize];
             if known.load(Relaxed) == 0 {
-                let kind = unsafe {
-                    match (in_set(c, GB_2312), in_set(c, BIG5), in_japanese(c)) {
-                        (true, false, false) => 1,
-                        // Japanese fonts also have the old forms that only Traditional Chinese still uses.
-                        (false, true, japanese) if !japanese || !in_japanese_today(c) => 2,
-                        (false, false, true) => 3,
-                        (_, _, false) => 4,
-                        _ => 5,
-                    }
+                let kind = match (in_set(c, GB_2312), in_set(c, BIG5), in_japanese(c)) {
+                    (true, false, false) => 1,
+                    // Japanese fonts also have the old forms that only Traditional Chinese still uses.
+                    (false, true, japanese) if !japanese || !in_japanese_today(c) => 2,
+                    (false, false, true) => 3,
+                    (_, _, false) => 4,
+                    _ => 5,
                 };
                 known.store(kind, Relaxed);
             }
@@ -167,11 +165,18 @@ fn part_languages(ctx: &Context) {
             let all = g.get(layer).into_iter().flat_map(|l| l.all_entries().enumerate());
             all.filter(|(_, s)| beyond_ascii(&s.shape)).map(|(i, s)| (i, s.clone())).unzip()
         });
+        if shapes.is_empty() {
+            continue;
+        }
         let changed = relayout(&mut shapes, usual(), |job| ctx.fonts_mut(|f| f.layout_job(job)));
+        if changed.is_empty() {
+            continue;
+        }
         ctx.graphics_mut(|g| {
             if let Some(list) = g.get_mut(layer) {
                 for i in changed {
-                    list.mutate_shape(egui::layers::ShapeIdx(at[i]), |s| *s = shapes[i].clone());
+                    let new = std::mem::replace(&mut shapes[i].shape, Shape::Noop);
+                    list.mutate_shape(egui::layers::ShapeIdx(at[i]), |s| s.shape = new);
                 }
             }
         });
@@ -180,10 +185,16 @@ fn part_languages(ctx: &Context) {
 
 fn beyond_ascii(shape: &Shape) -> bool {
     match shape {
-        Shape::Text(t) => !t.galley.job.text.is_ascii(),
+        Shape::Text(t) => has_han_or_kana(&t.galley.job.text),
         Shape::Vec(all) => all.iter().any(beyond_ascii),
         _ => false,
     }
+}
+
+/// Whether a text has letters that tell or share a language. Only these texts are looked at, so text
+/// in Latin, Korean or any other writing costs nothing beyond this quick look.
+fn has_han_or_kana(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| c >= '\u{3041}' && letter(c) != Letter::Other)
 }
 
 /// Lays out the text that is not in the usual language again. Returns which shapes changed.
@@ -195,7 +206,7 @@ fn relayout(shapes: &mut [ClippedShape], usual: Option<Language>, mut layout: im
         let place = [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits);
         each_text(&mut s.shape, &mut |g| {
             let text = &g.job.text;
-            if !text.is_ascii() {
+            if has_han_or_kana(text) {
                 let mut end = 0;
                 for line in text.split_inclusive('\n') {
                     end += line.len();
@@ -297,11 +308,11 @@ fn rasterize(r: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGlyph> {
         None => &LANGUAGES.first,
     };
     let size = r.font_size_px as f64;
-    let mut letter = unsafe { draw(r.cluster, weight, size, language) }?;
+    let mut letter = draw(r.cluster, weight, size, language)?;
     // The fonts of the languages differ a little in width. A cursor is placed by the usual language's
     // letters, so the others take the same room.
     if language != LANGUAGES.first {
-        if let Some(usual) = unsafe { draw(r.cluster, weight, size, &LANGUAGES.first) } {
+        if let Some(usual) = draw(r.cluster, weight, size, &LANGUAGES.first) {
             letter.bitmap.offset_px.x += (usual.advance_px - letter.advance_px) / 2.0;
             letter.advance_px = usual.advance_px;
         }
@@ -318,12 +329,14 @@ struct Languages {
 
 static LANGUAGES: LazyLock<Languages> = LazyLock::new(|| {
     let mut all = vec![];
-    unsafe {
-        let list = Owned(CFLocaleCopyPreferredLanguages());
-        for i in 0..CFArrayGetCount(list.0) {
+    // SAFETY: the list is held until the end of the block and each string in it is only read while it
+    // lives. CFStringGetCString writes at most the buffer's size, ending with a 0, or reports failure.
+    if let Some(list) = owned(unsafe { CFLocaleCopyPreferredLanguages() }) {
+        for i in 0..unsafe { CFArrayGetCount(list.0) } {
+            let item = unsafe { CFArrayGetValueAtIndex(list.0, i) };
             let mut b = [0 as c_char; 64];
-            if CFStringGetCString(CFArrayGetValueAtIndex(list.0, i), b.as_mut_ptr(), 64, UTF8) != 0 {
-                all.push(CStr::from_ptr(b.as_ptr()).to_string_lossy().into_owned());
+            if !item.is_null() && unsafe { CFStringGetCString(item, b.as_mut_ptr(), b.len() as c_long, UTF8) } != 0 {
+                all.push(unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned());
             }
         }
     }
@@ -334,9 +347,11 @@ static LANGUAGES: LazyLock<Languages> = LazyLock::new(|| {
 
 // ---------- the system's own functions ----------
 //
-// SAFETY, for all of the unsafe code below: what a Create or Copy function returns is held in Owned
-// and released once; what a Get function returns is used only while its owner lives. Every buffer
-// handed over is as large as the count passed with it, and a missing image or string ends the drawing.
+// SAFETY, for all of the unsafe code below: what a Create or Copy function returns is held in Owned,
+// which is never null, and released once; what a Get function returns is used only while its owner
+// lives. Every buffer handed over is as large as the count passed with it, and a failed call ends the
+// drawing, so egui draws the letter itself. Only text is handed over: nothing here reads or writes a
+// file, starts a program or goes online.
 
 type Ref = *const c_void;
 const UTF8: u32 = 0x0800_0100;
@@ -361,9 +376,13 @@ struct Range {
     len: c_long,
 }
 
-#[link(name = "CoreText", kind = "framework")]
 #[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {}
 #[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {}
+// Declared as Apple's headers have them, for macOS 11 and later (TeXora's oldest macOS): CFIndex is a
+// c_long, Boolean and C's bool are read as u8, and CGRect, CGPoint and CGSize are the repr(C) structs above.
+#[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
@@ -402,38 +421,47 @@ unsafe extern "C" {
     fn CGContextSetTextPosition(c: Ref, x: f64, y: f64);
 }
 
-/// Something of the system's to be given back.
+/// Something of the system's, released once when dropped. Never null: `owned` refuses a null, so no
+/// system function is ever handed one, and a failure ends the drawing instead.
 struct Owned(Ref);
+
+/// Takes what a Create or Copy function returned, or None when it failed.
+fn owned(r: Ref) -> Option<Owned> {
+    (!r.is_null()).then_some(Owned(r))
+}
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0) }
-        }
+        unsafe { CFRelease(self.0) }
     }
 }
 
-fn string(s: &str) -> Owned {
-    Owned(unsafe { CFStringCreateWithBytes(null(), s.as_ptr(), s.len() as c_long, UTF8, 0) })
+fn string(s: &str) -> Option<Owned> {
+    let len = c_long::try_from(s.len()).ok()?;
+    owned(unsafe { CFStringCreateWithBytes(null(), s.as_ptr(), len, UTF8, 0) })
 }
 
-fn dictionary(of: &[(Ref, Ref)]) -> Owned {
+/// Keys and values must all be live, non-null system objects; the dictionary keeps its own hold on them.
+fn dictionary(of: &[(Ref, Ref)]) -> Option<Owned> {
+    if of.iter().any(|(k, v)| k.is_null() || v.is_null()) {
+        return None;
+    }
     let (keys, values): (Vec<Ref>, Vec<Ref>) = of.iter().copied().unzip();
-    unsafe { Owned(CFDictionaryCreate(null(), keys.as_ptr(), values.as_ptr(), of.len() as c_long, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks)) }
+    owned(unsafe { CFDictionaryCreate(null(), keys.as_ptr(), values.as_ptr(), of.len() as c_long, &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks) })
 }
 
-unsafe fn glyphs(font: Ref, text: &str) -> Option<Vec<u16>> {
+/// The font's glyph for each UTF-16 unit of the text, or None when it lacks one. `font` must be live.
+unsafe fn glyphs(font: &Owned, text: &str) -> Option<Vec<u16>> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut out = vec![0; units.len()];
-    (unsafe { CTFontGetGlyphsForCharacters(font, units.as_ptr(), out.as_mut_ptr(), units.len() as c_long) } != 0).then_some(out)
+    (unsafe { CTFontGetGlyphsForCharacters(font.0, units.as_ptr(), out.as_mut_ptr(), units.len() as c_long) } != 0).then_some(out)
 }
 
 /// Whether Japanese fonts have this letter.
-unsafe fn in_japanese(c: char) -> bool {
-    unsafe {
-        let font = Owned(CTFontCreateWithName(string("HiraginoSans-W3").0, 12.0, null()));
-        glyphs(font.0, c.encode_utf8(&mut [0; 4])).is_some()
-    }
+fn in_japanese(c: char) -> bool {
+    let Some(name) = string("HiraginoSans-W3") else { return false };
+    let Some(font) = owned(unsafe { CTFontCreateWithName(name.0, 12.0, null()) }) else { return false };
+    unsafe { glyphs(&font, c.encode_utf8(&mut [0; 4])) }.is_some()
 }
 
 /// The common letters of the mainland, of Taiwan and of Japan.
@@ -442,71 +470,83 @@ const BIG5: u32 = 0x0a03;
 const EUC_JP: u32 = 0x0920;
 
 /// How many bytes a letter has in a character set, and the first of them. None when it is not in the set.
-unsafe fn in_bytes(c: char, set: u32) -> Option<(c_long, u8)> {
-    let s = string(c.encode_utf8(&mut [0; 4]));
+fn in_bytes(c: char, set: u32) -> Option<(c_long, u8)> {
+    let s = string(c.encode_utf8(&mut [0; 4]))?;
+    // One letter is at most 4 bytes in any of these sets; the buffer has room for twice that.
     let (mut b, mut used) = ([0u8; 8], 0);
-    let done = unsafe { CFStringGetBytes(s.0, Range { at: 0, len: c.len_utf16() as c_long }, set, 0, 0, b.as_mut_ptr(), 8, &mut used) };
+    let done = unsafe { CFStringGetBytes(s.0, Range { at: 0, len: c.len_utf16() as c_long }, set, 0, 0, b.as_mut_ptr(), b.len() as c_long, &mut used) };
     (done > 0).then_some((used, b[0]))
 }
 
-unsafe fn in_set(c: char, set: u32) -> bool {
-    unsafe { in_bytes(c, set) }.is_some()
+fn in_set(c: char, set: u32) -> bool {
+    in_bytes(c, set).is_some()
 }
 
 /// Whether Japanese writes with this letter today: it is in the first level of the Japanese standard,
 /// or one of the letters from the second level that schools teach.
-unsafe fn in_japanese_today(c: char) -> bool {
-    "彙鬱曖錮摯諧潰瘍瞭毀緻璽剝訃".contains(c) || matches!(unsafe { in_bytes(c, EUC_JP) }, Some((2, 0xb0..=0xcf)))
+fn in_japanese_today(c: char) -> bool {
+    "彙鬱曖錮摯諧潰瘍瞭毀緻璽剝訃".contains(c) || matches!(in_bytes(c, EUC_JP), Some((2, 0xb0..=0xcf)))
 }
 
 /// The interface font of the system in this weight.
-unsafe fn system_font(size: f64, weight: f64) -> Owned {
-    unsafe {
-        let plain = Owned(CTFontCreateUIFontForLanguage(2, size, null()));
-        if weight == 0.0 {
-            return plain;
-        }
-        const DOUBLE: c_long = 13;
-        let number = Owned(CFNumberCreate(null(), DOUBLE, (&raw const weight).cast()));
-        let traits = dictionary(&[(kCTFontWeightTrait, number.0)]);
-        let wanted = Owned(CTFontDescriptorCreateWithAttributes(dictionary(&[(kCTFontTraitsAttribute, traits.0)]).0));
-        Owned(CTFontCreateCopyWithAttributes(plain.0, size, null(), wanted.0))
+fn system_font(size: f64, weight: f64) -> Option<Owned> {
+    // 2: kCTFontUIFontSystem.
+    let plain = owned(unsafe { CTFontCreateUIFontForLanguage(2, size, null()) })?;
+    if weight == 0.0 {
+        return Some(plain);
     }
+    const DOUBLE: c_long = 13;
+    let number = owned(unsafe { CFNumberCreate(null(), DOUBLE, (&raw const weight).cast()) })?;
+    let traits = dictionary(&[(unsafe { kCTFontWeightTrait }, number.0)])?;
+    let attributes = dictionary(&[(unsafe { kCTFontTraitsAttribute }, traits.0)])?;
+    let wanted = owned(unsafe { CTFontDescriptorCreateWithAttributes(attributes.0) })?;
+    owned(unsafe { CTFontCreateCopyWithAttributes(plain.0, size, null(), wanted.0) }).or(Some(plain))
 }
 
-unsafe fn draw(text: &str, weight: f64, size: f64, language: &str) -> Option<RasterizedGlyph> {
+/// The most text one drawing takes: a letter with a few marks. Longer clusters, such as hundreds of
+/// stacked marks in a pasted text, are left to egui so they cannot slow the window down.
+const LONGEST_CLUSTER: usize = 64;
+
+fn draw(text: &str, weight: f64, size: f64, language: &str) -> Option<RasterizedGlyph> {
+    if text.is_empty() || text.len() > LONGEST_CLUSTER || !(1.0..=egui::epaint::text::MAX_GLYPH_SIZE as f64).contains(&size) || !weight.is_finite() {
+        return None;
+    }
+    let (s, language) = (string(text)?, string(language)?);
+    let base = system_font(size, weight)?;
+    // SAFETY: every object handed to a system function below is held in an Owned, which is never null
+    // and lives until the end of this function. Every pointer passed with a count points to that many
+    // values, and null is passed only where Apple's documentation allows it.
     unsafe {
-        let (s, language) = (string(text), string(language));
-        if s.0.is_null() {
-            return None;
-        }
-        let base = system_font(size, weight);
-        let font = Owned(CTFontCreateForStringWithLanguage(base.0, s.0, Range { at: 0, len: CFStringGetLength(s.0) }, language.0));
+        let font = owned(CTFontCreateForStringWithLanguage(base.0, s.0, Range { at: 0, len: CFStringGetLength(s.0) }, language.0))?;
         // One letter is drawn as it is: a line of text would squeeze a comma that stands alone. Letters
         // with a mark of their own need the line.
-        let single = if text.chars().count() == 1 { glyphs(font.0, text) } else { None };
-        let marks = dictionary(&[(kCTFontAttributeName, font.0), (kCTLanguageAttributeName, language.0), (kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)]);
-        let line = Owned(CTLineCreateWithAttributedString(Owned(CFAttributedStringCreate(null(), s.0, marks.0)).0));
+        let single = if text.chars().count() == 1 { glyphs(&font, text) } else { None };
+        let marks = dictionary(&[(kCTFontAttributeName, font.0), (kCTLanguageAttributeName, language.0), (kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)])?;
+        let attributed = owned(CFAttributedStringCreate(null(), s.0, marks.0))?;
+        let line = owned(CTLineCreateWithAttributedString(attributed.0))?;
+        // 1: kCTFontOrientationHorizontal. The glyph of a letter written as two UTF-16 units is the first.
         let (advance, b) = match &single {
             Some(g) => (CTFontGetAdvancesForGlyphs(font.0, 1, g.as_ptr(), std::ptr::null_mut(), 1), CTFontGetBoundingRectsForGlyphs(font.0, 1, g.as_ptr(), std::ptr::null_mut(), 1)),
-            // 1 << 3: the bounds of the shapes themselves.
+            // 1 << 3: kCTLineBoundsUseGlyphPathBounds, the bounds of the shapes themselves.
             None => (CTLineGetTypographicBounds(line.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), CTLineGetBoundsWithOptions(line.0, 1 << 3)),
         };
-        if !b.at.x.is_finite() || b.size.x <= 0.0 || b.size.y <= 0.0 {
+        let finite = [advance, b.at.x, b.at.y, b.size.x, b.size.y].iter().all(|v| v.is_finite());
+        if !finite || advance < 0.0 || b.size.x <= 0.0 || b.size.y <= 0.0 {
             return None;
         }
         let (x, y) = ((b.at.x - 1.0).floor(), (b.at.y - 1.0).floor());
         let top = (b.at.y + b.size.y + 1.0).ceil();
-        let (w, h) = (((b.at.x + b.size.x + 1.0).ceil() - x) as usize, (top - y) as usize);
-        if w > 4096 || h > 4096 {
+        let (w, h) = ((b.at.x + b.size.x + 1.0).ceil() - x, top - y);
+        // egui takes no glyph larger than this, so nothing larger is ever allocated.
+        let most = egui::epaint::text::MAX_GLYPH_SIZE as f64;
+        if !(1.0..=most).contains(&w) || !(1.0..=most).contains(&h) {
             return None;
         }
+        let (w, h) = (w as usize, h as usize);
         let mut pixels = vec![0u8; w * h];
-        // 7: an image of coverage only.
-        let c = Owned(CGBitmapContextCreate(pixels.as_mut_ptr(), w, h, 8, w, null(), 7));
-        if c.0.is_null() {
-            return None;
-        }
+        // 8 bits a pixel, one byte a pixel in a row of w, no colour space, 7: kCGImageAlphaOnly. The
+        // context draws into `pixels`, which stays in place and is not read until the context is gone.
+        let c = owned(CGBitmapContextCreate(pixels.as_mut_ptr(), w, h, 8, w, null(), 7))?;
         CGContextSetGrayFillColor(c.0, 0.0, 1.0);
         match &single {
             Some(g) => CTFontDrawGlyphs(font.0, g.as_ptr(), &Point { x: -x, y: -y }, 1, c.0),
@@ -528,7 +568,7 @@ mod tests {
     #[test]
     fn letters_have_a_shape_their_full_width_and_their_weight() {
         let ink = |t: &str, w: f64| {
-            let g = unsafe { draw(t, w, 40.0, "zh-Hans") }.expect(t);
+            let g = draw(t, w, 40.0, "zh-Hans").expect(t);
             let sum: u32 = g.bitmap.image.pixels.iter().map(|p| p.a() as u32).sum();
             (g.advance_px, sum, -g.bitmap.offset_px.y)
         };
@@ -540,7 +580,35 @@ mod tests {
         assert!(bold.1 as f32 > thin.1 as f32 * 1.1, "{thin:?} {bold:?}");
         // Side by side, letters that Japanese shares and letters it lacks stand equally high.
         assert!((ink("数", 0.0).2 - ink("经", 0.0).2).abs() < 3.0);
-        assert!(unsafe { in_japanese('国') && !in_japanese('际') });
+        assert!(in_japanese('国') && !in_japanese('际'));
+    }
+
+    #[test]
+    fn odd_requests_are_left_to_egui() {
+        // Sizes that no text has, a weight that is not a number, and very long or empty clusters.
+        for size in [0.0, -5.0, f64::NAN, f64::INFINITY, 5000.0] {
+            assert!(draw("经", 0.0, size, "zh-Hans").is_none(), "{size}");
+        }
+        assert!(draw("经", f64::NAN, 20.0, "zh-Hans").is_none());
+        assert!(draw("", 0.0, 20.0, "zh-Hans").is_none());
+        let stacked = format!("经{}", "\u{0301}".repeat(200));
+        assert!(draw(&stacked, 0.0, 20.0, "zh-Hans").is_none());
+        // Text that is not a language code, or a letter the fonts lack, still ends safely.
+        assert!(draw("经", 0.0, 20.0, "\u{0}\"'; rm -rf / \\input{x}").is_some());
+        let _ = draw("\u{10fffd}", 0.0, 20.0, "zh-Hans");
+        // The largest glyph egui takes is drawn; nothing larger is allocated.
+        let big = draw("经", 0.0, 900.0, "zh-Hans").expect("900 px");
+        assert!(big.bitmap.image.size.iter().all(|s| *s <= egui::epaint::text::MAX_GLYPH_SIZE));
+    }
+
+    #[test]
+    fn only_chinese_and_japanese_text_is_looked_at() {
+        for t in ["Lecture 3", "Café — naïve · ✓", "한국어 강의", "Привет", "مرحبا", "→ ∑ ∞"] {
+            assert!(!has_han_or_kana(t), "{t}");
+        }
+        for t in ["数学", "の", "Lecture 3: 市場", "カタカナ"] {
+            assert!(has_han_or_kana(t), "{t}");
+        }
     }
 
     #[test]

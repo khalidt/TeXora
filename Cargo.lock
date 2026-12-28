@@ -3341,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "texora"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "avif-decode",
  "base64 0.22.1",
