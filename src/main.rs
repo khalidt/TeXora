@@ -18,6 +18,8 @@ mod deck;
 mod image_prep;
 mod fold;
 mod latex;
+#[cfg(target_os = "macos")]
+mod letters;
 mod media;
 mod notes;
 mod pdf;
