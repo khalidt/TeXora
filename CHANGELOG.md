@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.11.0
+
+### Improved
+
+- **Chinese, Japanese and Korean Text on macOS:** These letters are drawn with the system's own fonts, so a line keeps one font, one height and its bold weight. (#25)
+  - Chinese and Japanese lines each keep the letter shapes of their own language, also when both are on screen; Simplified and Traditional Chinese are told apart in the same way.
+  - The font follows the preferred language set in System Settings.
+  - The cursor and selected text stay beside their letters in every language.
+  - Latin and other text, and Windows and Linux, are unchanged.
+
+### Fixed
+
+- **Engine Comment Below an Introduction:** `% !TEX program` and `% !TEX root` are found on any line before `\documentclass`, not only in the first 12 lines. (#30)
+  - A file that opens with a long comment block, such as the Tagged Article, Tagged Slides and Media Handout templates, now compiles with the LuaLaTeX it asks for instead of pdfLaTeX.
+  - Comments within the first 12 lines are read as before, and a comment far below `\documentclass` is still ignored.
+
 ## 1.10.0
 
 ### Added
