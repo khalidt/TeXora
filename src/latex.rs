@@ -32,9 +32,15 @@ impl Engine {
     }
 }
 
+/// The lines that may have a `% !TEX` comment: all before `\documentclass`, and the first 12 in any case.
+fn magic_lines(src: &str) -> impl Iterator<Item = &str> {
+    let class = src.lines().position(|l| l.trim_start().starts_with("\\documentclass")).unwrap_or(0);
+    src.lines().take(class.max(12))
+}
+
 /// `% !TEX program = xelatex` wins; otherwise packages that need a Unicode engine decide.
 pub fn detect_engine(src: &str) -> Engine {
-    for l in src.lines().take(12) {
+    for l in magic_lines(src) {
         let l = l.to_lowercase();
         if l.contains("!tex") && l.contains("program") {
             if l.contains("xelatex") {
@@ -59,7 +65,7 @@ pub fn detect_engine(src: &str) -> Engine {
 
 /// `% !TEX root = main.tex` lets a chapter file build the whole talk.
 pub fn root_of(tex: &Path, src: &str) -> PathBuf {
-    for l in src.lines().take(12) {
+    for l in magic_lines(src) {
         if l.to_lowercase().contains("!tex root") {
             if let Some((_, r)) = l.split_once('=') {
                 if let Some(d) = tex.parent() {
@@ -551,6 +557,12 @@ mod tests {
         assert_eq!(detect_engine("% !TeX TS-program = lualatex\n"), Engine::LuaLatex);
         assert_eq!(detect_engine("\\usepackage{fontspec}"), Engine::XeLatex);
         assert_eq!(detect_engine("\\usepackage{amsmath}"), Engine::PdfLatex);
+        // Below a long introduction, and after the class.
+        let long = "% About this file.\n".repeat(30);
+        assert_eq!(detect_engine(&format!("{long}% !TEX program = lualatex\n\\documentclass{{article}}\n")), Engine::LuaLatex);
+        assert_eq!(detect_engine("\\documentclass{article}\n% !TEX program = lualatex\n"), Engine::LuaLatex);
+        // Text far down the document is not an instruction.
+        assert_eq!(detect_engine(&format!("\\documentclass{{article}}\n{long}% !TEX program = lualatex\n")), Engine::PdfLatex);
     }
 
     #[test]
