@@ -21,6 +21,7 @@ mod latex;
 #[cfg(target_os = "macos")]
 mod letters;
 mod media;
+mod rtl;
 mod notes;
 mod pdf;
 mod selftest;

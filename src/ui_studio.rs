@@ -560,7 +560,8 @@ impl App {
                     let hidden = crate::fold::hidden_lines(&crate::fold::regions(text), &folded_now);
                     crate::fold::hide(&mut job, &crate::fold::byte_ranges(text, &hidden));
                     job.wrap.max_width = if wrap { w.max(size * 4.0) } else { f32::INFINITY };
-                    ui.fonts_mut(|f| f.layout_job(job))
+                    // Arabic and other right-to-left words in their reading order, the cursor with them.
+                    crate::rtl::order(ui.fonts_mut(|f| f.layout_job(job)))
                 };
                 let out = TextEdit::multiline(&mut src.text)
                     .id(id)

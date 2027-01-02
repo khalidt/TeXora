@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.11.1
+
+### Fixed
+
+- **Arabic and Hebrew Text:** Right-to-left sentences in the LaTeX editor, and in the rest of TeXora, read from the right with their words in order instead of reversed.
+  - English words and numbers inside them still read from left to right, and a sentence's full stop sits at its end.
+  - LaTeX commands keep their order around right-to-left words, as in `\section{مقدمة البحث}`.
+  - The cursor in the LaTeX editor follows the words; what is saved and copied is unchanged.
+
+- **Chinese and Japanese Packages:** With the engine on **Auto**, documents that load `ctex`, `xeCJK`, `zxjatype`, `luatexja`, `jlreq` or a related class build with the engine they need instead of stopping with an error. (#33)
+  - Packages loaded together, such as `\usepackage{amsmath,fontspec}`, count too.
+  - So do packages in a shared preamble taken in with `\input`; only `.tex` files are read, to find package names.
+  - Arabic and Persian documents that load `bidi`, `arabxetex` or `xepersian` build with XeLaTeX, and those that load `luabidi` with LuaLaTeX.
+  - A package that is commented out no longer counts.
+  - **Check packages** looks for the same engine as the build.
+  - English documents, and Arabic with `babel` or `arabtex`, keep pdfLaTeX as before.
+- **AI Error Messages:** When Claude Code, Codex CLI or Gemini CLI gives no answer, the test and the chat show the program's own reason, such as an expired sign-in, with how to sign in again. (#34)
+  - Programs installed with npm find Node.js when TeXora is opened from the Dock.
+  - An old Gemini CLI, or one that cannot sign in, explains that Gemini CLI now needs a Gemini API key or a company licence.
+
 ## 1.11.0
 
 ### Improved

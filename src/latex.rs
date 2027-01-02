@@ -38,11 +38,16 @@ fn magic_lines(src: &str) -> impl Iterator<Item = &str> {
     src.lines().take(class.max(12))
 }
 
-/// Classes and packages that only LuaLaTeX can build: Japanese, and Lua code.
-const NEEDS_LUA: [&str; 11] = ["luacode", "luatextra", "luatexja", "luatexja-fontspec", "luatexja-preset", "ltjarticle", "ltjreport", "ltjbook", "ltjsarticle", "ltjsbook", "jlreq"];
+/// Classes and packages that only LuaLaTeX can build: Japanese, right-to-left text with luabidi, and
+/// Lua code.
+const NEEDS_LUA: &[&str] = &["luacode", "luatextra", "luabidi", "luatexja", "luatexja-fontspec", "luatexja-preset", "ltjarticle", "ltjreport", "ltjbook", "ltjsarticle", "ltjsbook", "jlreq"];
 /// Those for XeLaTeX. fontspec, polyglossia and unicode-math work with LuaLaTeX as well; ctex finds the
-/// system's Chinese fonts on every system only here.
-const NEEDS_XE: [&str; 11] = ["fontspec", "polyglossia", "unicode-math", "xeCJK", "zxjatype", "ctex", "ctexart", "ctexrep", "ctexbook", "ctexbeamer", "xltxtra"];
+/// system's Chinese fonts on every system only here. bidi, arabxetex and xepersian, for Arabic, Persian
+/// and other right-to-left text, work with XeLaTeX only.
+const NEEDS_XE: &[&str] = &["fontspec", "polyglossia", "unicode-math", "xeCJK", "zxjatype", "ctex", "ctexart", "ctexrep", "ctexbook", "ctexbeamer", "xltxtra", "bidi", "arabxetex", "xepersian"];
+
+/// The most of one `\input` file read to find its packages. A preamble is far smaller.
+const MAX_PREAMBLE_FILE: u64 = 1 << 20;
 
 /// The classes and packages the preamble loads, also from files it takes in with `\input` from `dir`.
 fn loaded(src: &str, dir: Option<&Path>, seen: &mut Vec<PathBuf>) -> Vec<String> {
@@ -56,11 +61,17 @@ fn loaded(src: &str, dir: Option<&Path>, seen: &mut Vec<PathBuf>) -> Vec<String>
     for (name, _) in commands(preamble, "\\input") {
         // LaTeX looks from the main file's folder, also for a file named in another one.
         let name = name.trim();
-        let file = [format!("{name}.tex"), name.to_string()].into_iter().map(|n| dir.join(n)).find(|f| f.is_file());
-        // A file that takes in itself, or very many, does not keep TeXora busy.
+        // Only LaTeX files are read, and only to find package names: nothing is run or kept.
+        let file = [format!("{name}.tex"), name.to_string()]
+            .into_iter()
+            .map(|n| dir.join(n))
+            .find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tex")) && f.is_file());
+        // A file that takes in itself, very many files, or a very large one does not keep TeXora busy.
         if let Some(file) = file.filter(|f| seen.len() < 50 && !seen.contains(f)) {
             seen.push(file.clone());
-            let text = std::fs::read(&file).unwrap_or_default();
+            let Ok(f) = std::fs::File::open(&file) else { continue };
+            let mut text = vec![];
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_PREAMBLE_FILE), &mut text);
             out.extend(loaded(&String::from_utf8_lossy(&text), Some(dir), seen));
         }
     }
@@ -86,9 +97,9 @@ pub fn detect_engine(src: &str, dir: Option<&Path>) -> Engine {
     }
     let loaded = loaded(src, dir, &mut vec![]);
     let any = |list: &[&str]| loaded.iter().any(|p| list.contains(&p.as_str()));
-    if any(&NEEDS_LUA) || src.contains("\\begin{luacode}") {
+    if any(NEEDS_LUA) || src.contains("\\begin{luacode}") {
         Engine::LuaLatex
-    } else if any(&NEEDS_XE) {
+    } else if any(NEEDS_XE) {
         Engine::XeLatex
     } else {
         Engine::PdfLatex
@@ -615,6 +626,32 @@ mod tests {
     }
 
     #[test]
+    fn english_and_arabic_documents_get_their_engine() {
+        let engine = |s: &str| detect_engine(s, None);
+        // English slides and articles stay with pdfLaTeX, as before.
+        for s in [
+            "\\documentclass{beamer}\n\\usetheme{Madrid}\n\\usepackage[english]{babel}\n\\usepackage{amsmath,graphicx}\n\\begin{document}\\end{document}",
+            "\\documentclass[11pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\begin{document}Hello\\end{document}",
+            // Arabic with babel and the arabi fonts, or ArabTeX, works with pdfLaTeX.
+            "\\documentclass{article}\n\\usepackage[arabic,english]{babel}\n\\begin{document}\\end{document}",
+            "\\documentclass{article}\n\\usepackage{arabtex}\n\\begin{document}\\end{document}",
+        ] {
+            assert_eq!(engine(s), Engine::PdfLatex, "{s}");
+        }
+        // Arabic and Persian with system fonts need a Unicode engine.
+        for s in [
+            "\\documentclass{article}\n\\usepackage{polyglossia}\n\\setmainlanguage{arabic}\n\\newfontfamily\\arabicfont{Amiri}",
+            "\\documentclass{article}\n\\usepackage{fontspec}\n\\usepackage{bidi}",
+            "\\documentclass{article}\n\\usepackage[novoc]{arabxetex}",
+            "\\documentclass{article}\n\\usepackage{xepersian}",
+        ] {
+            assert_eq!(engine(s), Engine::XeLatex, "{s}");
+        }
+        assert_eq!(engine("\\documentclass{article}\n\\usepackage{luabidi}"), Engine::LuaLatex);
+        assert_eq!(engine("\\documentclass{article}\n\\usepackage[bidi=basic]{babel}\n\\usepackage{fontspec}"), Engine::XeLatex);
+    }
+
+    #[test]
     fn engine_from_a_shared_preamble() {
         let d = std::env::temp_dir().join(format!("texora-preamble-{}", std::process::id()));
         std::fs::create_dir_all(d.join("common")).unwrap();
@@ -624,6 +661,11 @@ mod tests {
         assert_eq!(engine("\\documentclass{beamer}\n\\input{common/style.tex}\n"), Engine::LuaLatex);
         assert_eq!(engine("\\documentclass{beamer}\n% \\input{common/style}\n\\input{missing}\n"), Engine::PdfLatex);
         assert_eq!(engine("\\documentclass{beamer}\n\\begin{document}\\input{common/style}\n"), Engine::PdfLatex);
+        // Only .tex files are read, and only their first megabyte.
+        std::fs::write(d.join("fonts.sty"), "\\usepackage{luatexja}\n").unwrap();
+        assert_eq!(engine("\\documentclass{beamer}\n\\input{fonts.sty}\n\\input{/etc/passwd}\n"), Engine::PdfLatex);
+        std::fs::write(d.join("huge.tex"), format!("{}\\usepackage{{luatexja}}\n", "%\n".repeat(600_000))).unwrap();
+        assert_eq!(engine("\\documentclass{beamer}\n\\input{huge}\n"), Engine::PdfLatex);
         // Check packages looks for the program that will build it.
         let reqs = check_requirements("\\documentclass{beamer}\n\\input{common/style}\n", Engine::Auto, &d).0;
         assert!(reqs.iter().any(|r| r.name == "lualatex"));
