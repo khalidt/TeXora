@@ -38,8 +38,49 @@ fn magic_lines(src: &str) -> impl Iterator<Item = &str> {
     src.lines().take(class.max(12))
 }
 
-/// `% !TEX program = xelatex` wins; otherwise packages that need a Unicode engine decide.
-pub fn detect_engine(src: &str) -> Engine {
+/// Classes and packages that only LuaLaTeX can build: Japanese, right-to-left text with luabidi, and
+/// Lua code.
+const NEEDS_LUA: &[&str] = &["luacode", "luatextra", "luabidi", "luatexja", "luatexja-fontspec", "luatexja-preset", "ltjarticle", "ltjreport", "ltjbook", "ltjsarticle", "ltjsbook", "jlreq"];
+/// Those for XeLaTeX. fontspec, polyglossia and unicode-math work with LuaLaTeX as well; ctex finds the
+/// system's Chinese fonts on every system only here. bidi, arabxetex and xepersian, for Arabic, Persian
+/// and other right-to-left text, work with XeLaTeX only.
+const NEEDS_XE: &[&str] = &["fontspec", "polyglossia", "unicode-math", "xeCJK", "zxjatype", "ctex", "ctexart", "ctexrep", "ctexbook", "ctexbeamer", "xltxtra", "bidi", "arabxetex", "xepersian"];
+
+/// The most of one `\input` file read to find its packages. A preamble is far smaller.
+const MAX_PREAMBLE_FILE: u64 = 1 << 20;
+
+/// The classes and packages the preamble loads, also from files it takes in with `\input` from `dir`.
+fn loaded(src: &str, dir: Option<&Path>, seen: &mut Vec<PathBuf>) -> Vec<String> {
+    let clean = uncomment(src);
+    let preamble = clean.split("\\begin{document}").next().unwrap_or_default();
+    let mut out = vec![];
+    for cmd in ["\\documentclass", "\\usepackage", "\\RequirePackage"] {
+        out.extend(commands(preamble, cmd).iter().flat_map(|(list, _)| list.split(',')).map(|p| p.trim().to_string()));
+    }
+    let Some(dir) = dir else { return out };
+    for (name, _) in commands(preamble, "\\input") {
+        // LaTeX looks from the main file's folder, also for a file named in another one.
+        let name = name.trim();
+        // Only LaTeX files are read, and only to find package names: nothing is run or kept.
+        let file = [format!("{name}.tex"), name.to_string()]
+            .into_iter()
+            .map(|n| dir.join(n))
+            .find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tex")) && f.is_file());
+        // A file that takes in itself, very many files, or a very large one does not keep TeXora busy.
+        if let Some(file) = file.filter(|f| seen.len() < 50 && !seen.contains(f)) {
+            seen.push(file.clone());
+            let Ok(f) = std::fs::File::open(&file) else { continue };
+            let mut text = vec![];
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_PREAMBLE_FILE), &mut text);
+            out.extend(loaded(&String::from_utf8_lossy(&text), Some(dir), seen));
+        }
+    }
+    out
+}
+
+/// `% !TEX program = xelatex` wins; otherwise packages that need a Unicode engine decide. With the
+/// folder of the source, packages in the files its preamble takes in count too.
+pub fn detect_engine(src: &str, dir: Option<&Path>) -> Engine {
     for l in magic_lines(src) {
         let l = l.to_lowercase();
         if l.contains("!tex") && l.contains("program") {
@@ -54,9 +95,11 @@ pub fn detect_engine(src: &str) -> Engine {
             }
         }
     }
-    if src.contains("{luacode}") || src.contains("{luatextra}") {
+    let loaded = loaded(src, dir, &mut vec![]);
+    let any = |list: &[&str]| loaded.iter().any(|p| list.contains(&p.as_str()));
+    if any(NEEDS_LUA) || src.contains("\\begin{luacode}") {
         Engine::LuaLatex
-    } else if src.contains("{fontspec}") || src.contains("{polyglossia}") || src.contains("{unicode-math}") {
+    } else if any(NEEDS_XE) {
         Engine::XeLatex
     } else {
         Engine::PdfLatex
@@ -182,7 +225,7 @@ pub fn compile(tex: &Path, engine: Engine) -> CompileResult {
     let src = std::fs::read_to_string(tex).unwrap_or_default();
     let root = root_of(tex, &src);
     let root_src = if root == tex { src } else { std::fs::read_to_string(&root).unwrap_or_default() };
-    let engine = if engine == Engine::Auto { detect_engine(&root_src) } else { engine };
+    let engine = if engine == Engine::Auto { detect_engine(&root_src, root.parent()) } else { engine };
     let dir = root.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let pdf = root.with_extension("pdf");
     let logf = root.with_extension("log");
@@ -490,7 +533,7 @@ pub fn requirements(src: &str, engine: Engine) -> Vec<Requirement> {
     for (f, _) in commands(&clean, "\\addbibresource") {
         add(ReqKind::File, f, vec![f.to_string()], "Check the bibliography file name.".to_string());
     }
-    let engine = if engine == Engine::Auto { detect_engine(src) } else { engine };
+    let engine = if engine == Engine::Auto { detect_engine(src, None) } else { engine };
     add(ReqKind::Tool, engine.program(), vec![engine.program().to_string()], crate::syscheck::tex_install_hint(crate::cli::Os::current()).to_string());
     if clean.contains("\\addbibresource") {
         add(ReqKind::Tool, "biber", vec!["biber".to_string()], "tlmgr install biber".to_string());
@@ -505,6 +548,7 @@ pub fn requirements(src: &str, engine: Engine) -> Vec<Requirement> {
 /// first (a `.sty`, `.cls` or theme file beside the `.tex`), then TeXora's packages, then the TeX
 /// installation (kpsewhich, run from the presentation's folder with the same TEXINPUTS as a compile).
 pub fn check_requirements(src: &str, engine: Engine, dir: &Path) -> (Vec<Requirement>, Option<String>) {
+    let engine = if engine == Engine::Auto { detect_engine(src, Some(dir)) } else { engine };
     let mut reqs = requirements(src, engine);
     let kpse = find_tool("kpsewhich");
     let texinputs = crate::video_prep::tex_dir().ok().map(|d| crate::video_prep::texinputs(&d));
@@ -535,9 +579,8 @@ pub fn check_requirements(src: &str, engine: Engine, dir: &Path) -> (Vec<Require
         }
     }
     // A Unicode font package cannot work under pdfLaTeX, whatever is installed.
-    let chosen = if engine == Engine::Auto { detect_engine(src) } else { engine };
     let clean = uncomment(src);
-    let warn = (chosen == Engine::PdfLatex && (clean.contains("{fontspec}") || clean.contains("{polyglossia}")))
+    let warn = (engine == Engine::PdfLatex && (clean.contains("{fontspec}") || clean.contains("{polyglossia}")))
         .then(|| "fontspec and polyglossia need XeLaTeX or LuaLaTeX. Change the engine to compile.".to_string())
         .or_else(|| kpse.is_none().then(|| "TeX is not installed, so packages could not be checked.".to_string()));
     (reqs, warn)
@@ -553,16 +596,80 @@ mod tests {
 
     #[test]
     fn engine_from_magic_comment_and_packages() {
-        assert_eq!(detect_engine("% !TEX program = xelatex\n\\documentclass{beamer}"), Engine::XeLatex);
-        assert_eq!(detect_engine("% !TeX TS-program = lualatex\n"), Engine::LuaLatex);
-        assert_eq!(detect_engine("\\usepackage{fontspec}"), Engine::XeLatex);
-        assert_eq!(detect_engine("\\usepackage{amsmath}"), Engine::PdfLatex);
+        let engine = |s: &str| detect_engine(s, None);
+        assert_eq!(engine("% !TEX program = xelatex\n\\documentclass{beamer}"), Engine::XeLatex);
+        assert_eq!(engine("% !TeX TS-program = lualatex\n"), Engine::LuaLatex);
+        assert_eq!(engine("\\usepackage{fontspec}"), Engine::XeLatex);
+        assert_eq!(engine("\\usepackage{amsmath}"), Engine::PdfLatex);
         // Below a long introduction, and after the class.
         let long = "% About this file.\n".repeat(30);
-        assert_eq!(detect_engine(&format!("{long}% !TEX program = lualatex\n\\documentclass{{article}}\n")), Engine::LuaLatex);
-        assert_eq!(detect_engine("\\documentclass{article}\n% !TEX program = lualatex\n"), Engine::LuaLatex);
+        assert_eq!(engine(&format!("{long}% !TEX program = lualatex\n\\documentclass{{article}}\n")), Engine::LuaLatex);
+        assert_eq!(engine("\\documentclass{article}\n% !TEX program = lualatex\n"), Engine::LuaLatex);
         // Text far down the document is not an instruction.
-        assert_eq!(detect_engine(&format!("\\documentclass{{article}}\n{long}% !TEX program = lualatex\n")), Engine::PdfLatex);
+        assert_eq!(engine(&format!("\\documentclass{{article}}\n{long}% !TEX program = lualatex\n")), Engine::PdfLatex);
+    }
+
+    #[test]
+    fn engine_from_chinese_and_japanese_packages() {
+        let engine = |s: &str| detect_engine(s, None);
+        for s in ["\\usepackage{luatexja}", "\\usepackage{amsmath, luatexja-fontspec}", "\\usepackage[haranoaji]{luatexja-preset}", "\\documentclass[a4paper]{ltjsarticle}", "\\documentclass{jlreq}", "\\usepackage{fontspec,luatexja}"] {
+            assert_eq!(engine(s), Engine::LuaLatex, "{s}");
+        }
+        for s in ["\\usepackage{xeCJK}", "\\usepackage{zxjatype}", "\\usepackage[UTF8]{ctex}", "\\documentclass{ctexbeamer}", "\\usepackage{amsmath,fontspec}"] {
+            assert_eq!(engine(s), Engine::XeLatex, "{s}");
+        }
+        // These work with pdfLaTeX; so does a package that is only mentioned or commented out.
+        for s in ["\\usepackage{CJKutf8}", "\\usepackage{kotex}", "\\documentclass{bxjsarticle}", "% \\usepackage{xeCJK}", "\\begin{document}\\texttt{ctex}"] {
+            assert_eq!(engine(s), Engine::PdfLatex, "{s}");
+        }
+        assert_eq!(engine("% !TEX program = pdflatex\n\\usepackage{ctex}"), Engine::PdfLatex);
+    }
+
+    #[test]
+    fn english_and_arabic_documents_get_their_engine() {
+        let engine = |s: &str| detect_engine(s, None);
+        // English slides and articles stay with pdfLaTeX, as before.
+        for s in [
+            "\\documentclass{beamer}\n\\usetheme{Madrid}\n\\usepackage[english]{babel}\n\\usepackage{amsmath,graphicx}\n\\begin{document}\\end{document}",
+            "\\documentclass[11pt]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}\n\\begin{document}Hello\\end{document}",
+            // Arabic with babel and the arabi fonts, or ArabTeX, works with pdfLaTeX.
+            "\\documentclass{article}\n\\usepackage[arabic,english]{babel}\n\\begin{document}\\end{document}",
+            "\\documentclass{article}\n\\usepackage{arabtex}\n\\begin{document}\\end{document}",
+        ] {
+            assert_eq!(engine(s), Engine::PdfLatex, "{s}");
+        }
+        // Arabic and Persian with system fonts need a Unicode engine.
+        for s in [
+            "\\documentclass{article}\n\\usepackage{polyglossia}\n\\setmainlanguage{arabic}\n\\newfontfamily\\arabicfont{Amiri}",
+            "\\documentclass{article}\n\\usepackage{fontspec}\n\\usepackage{bidi}",
+            "\\documentclass{article}\n\\usepackage[novoc]{arabxetex}",
+            "\\documentclass{article}\n\\usepackage{xepersian}",
+        ] {
+            assert_eq!(engine(s), Engine::XeLatex, "{s}");
+        }
+        assert_eq!(engine("\\documentclass{article}\n\\usepackage{luabidi}"), Engine::LuaLatex);
+        assert_eq!(engine("\\documentclass{article}\n\\usepackage[bidi=basic]{babel}\n\\usepackage{fontspec}"), Engine::XeLatex);
+    }
+
+    #[test]
+    fn engine_from_a_shared_preamble() {
+        let d = std::env::temp_dir().join(format!("texora-preamble-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("common")).unwrap();
+        std::fs::write(d.join("common/style.tex"), "\\input{common/fonts}\n\\input{common/style}\n").unwrap();
+        std::fs::write(d.join("common/fonts.tex"), "\\usepackage{luatexja}\n").unwrap();
+        let engine = |s: &str| detect_engine(s, Some(&d));
+        assert_eq!(engine("\\documentclass{beamer}\n\\input{common/style.tex}\n"), Engine::LuaLatex);
+        assert_eq!(engine("\\documentclass{beamer}\n% \\input{common/style}\n\\input{missing}\n"), Engine::PdfLatex);
+        assert_eq!(engine("\\documentclass{beamer}\n\\begin{document}\\input{common/style}\n"), Engine::PdfLatex);
+        // Only .tex files are read, and only their first megabyte.
+        std::fs::write(d.join("fonts.sty"), "\\usepackage{luatexja}\n").unwrap();
+        assert_eq!(engine("\\documentclass{beamer}\n\\input{fonts.sty}\n\\input{/etc/passwd}\n"), Engine::PdfLatex);
+        std::fs::write(d.join("huge.tex"), format!("{}\\usepackage{{luatexja}}\n", "%\n".repeat(600_000))).unwrap();
+        assert_eq!(engine("\\documentclass{beamer}\n\\input{huge}\n"), Engine::PdfLatex);
+        // Check packages looks for the program that will build it.
+        let reqs = check_requirements("\\documentclass{beamer}\n\\input{common/style}\n", Engine::Auto, &d).0;
+        assert!(reqs.iter().any(|r| r.name == "lualatex"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

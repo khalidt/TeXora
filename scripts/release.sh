@@ -25,16 +25,29 @@ if echo "$HIDDEN" | grep -q 'HUNG'; then
   echo "FAILED: TeXora stopped while its window was hidden"
   exit 1
 fi
+# Each system's build files are only needed until its package is made, so they are removed then and
+# a release fits on a fuller disk. The next build makes them again.
+done_with() {
+  rm -rf "target/$1"
+}
+done_with debug
 echo "== Mac (Apple)"
 sh scripts/build-mac.sh aarch64
+done_with aarch64-apple-darwin
 echo "== Mac (Intel, run through Rosetta)"
 sh scripts/build-mac.sh x86_64
+done_with x86_64-apple-darwin
 echo "== Mac disk images"
 sh scripts/make-dmg.sh arm64
 sh scripts/make-dmg.sh x64
 for kind in linux-x64 linux-arm64 windows-x64; do
   echo "== $kind"
   sh scripts/build-cross.sh "$kind"
+  case "$kind" in
+    linux-x64) done_with x86_64-unknown-linux-gnu ;;
+    linux-arm64) done_with aarch64-unknown-linux-gnu ;;
+    windows-x64) done_with x86_64-pc-windows-gnu ;;
+  esac
 done
 echo "== Linux .deb installers"
 python3 scripts/make-deb.py linux-x64

@@ -494,6 +494,8 @@ impl App {
         crate::ui_chrome::apply_theme(&ctx);
         #[cfg(target_os = "macos")]
         crate::letters::install(&ctx);
+        // After the letters above, so it puts in order the text they have laid out again.
+        crate::rtl::install(&ctx);
         let wake = ctx.clone();
         let engine = pdf::spawn(move || wake.request_repaint());
         let (compile_tx, compile_rx) = channel();
